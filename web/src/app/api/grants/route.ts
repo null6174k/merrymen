@@ -20,6 +20,39 @@ const ARCHIVE_DIR = homePaths.grantsArchive();
 
 const BALANCE_ABI = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 
+/**
+ * grant.json holds the OWNER private key — full custody of the funds, not just
+ * the scoped session key. This route is only safe when `web` and the worker
+ * run on the SAME machine and this POST never leaves localhost. Nothing here
+ * used to stop `web` itself from being deployed to a real host (the repo ships
+ * vercel.json/render.yaml) — if that happens, the owner key would leave the
+ * user's browser and cross the network to that host.
+ *
+ * Fail closed by default: refuse to accept grant POSTs in a production build
+ * unless an operator has explicitly acknowledged the risk via
+ * MERRYMEN_ALLOW_REMOTE_GRANT_KEYS=true. `next dev` (NODE_ENV=development) is
+ * unaffected — this only bites a real `next build && next start` deployment,
+ * which is exactly the scenario that leaks the key.
+ */
+function assertGrantHandoffAllowed(): NextResponse | null {
+  const isProd = process.env.NODE_ENV === "production";
+  const explicitlyAllowed = process.env.MERRYMEN_ALLOW_REMOTE_GRANT_KEYS === "true";
+  if (isProd && !explicitlyAllowed) {
+    return NextResponse.json(
+      {
+        error:
+          "Refusing to accept a wallet grant in a production deployment. " +
+          "grant.json contains the OWNER private key (full fund custody) — this route is only " +
+          "safe when the web app and worker run on the same machine. If you understand the risk " +
+          "and are certain this deployment never leaves your own machine, set " +
+          "MERRYMEN_ALLOW_REMOTE_GRANT_KEYS=true explicitly.",
+      },
+      { status: 403 },
+    );
+  }
+  return null;
+}
+
 /** A well-formed 0x EVM address — the ONLY thing we ever build an archive filename
  * from. Rejecting anything else keeps `smartAccount` from smuggling path separators
  * (../, absolute paths) into archiveCurrentGrant's `${addr}.json`. */
@@ -62,6 +95,9 @@ export interface AgentStatus {
 }
 
 export async function POST(req: Request) {
+  const blocked = assertGrantHandoffAllowed();
+  if (blocked) return blocked;
+
   const grant = (await req.json()) as StoredGrant;
   if (!grant?.serialized || !isAddr(grant?.smartAccount)) {
     return NextResponse.json({ error: "not a grant" }, { status: 400 });

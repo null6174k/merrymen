@@ -686,9 +686,14 @@ export function coerceLlmCommand(input: Record<string, unknown>, userMessage = "
       // DEFENSE IN DEPTH: the recipient must appear VERBATIM in the user's own
       // message. The system prompt asks for this, but a jailbroken/injected model
       // could otherwise emit an address pulled from state/history — so enforce it
-      // in code, not just in the prompt. (Skipped when userMessage is unavailable,
-      // e.g. a direct unit-test call.)
-      const inMessage = userMessage === "" || userMessage.toLowerCase().includes(address.toLowerCase());
+      // in code, not just in the prompt.
+      //
+      // An empty userMessage must REFUSE, not bypass: `interpretWithLlm` is
+      // reached for any ordinary Telegram message with no text (a bare sticker,
+      // a photo with no caption — msg.text falls back to "" in api.ts), so an
+      // empty-string exemption here would silently disable this guard on a
+      // completely routine user action, not just in tests.
+      const inMessage = userMessage.length > 0 && userMessage.toLowerCase().includes(address.toLowerCase());
       return ADDRESS_RE.test(address) && usdg > 0 && inMessage
         ? { kind: "transfer", to: address as `0x${string}`, usdg }
         : {

@@ -254,12 +254,30 @@ async function mintGrant(
   localStorage.setItem(STORAGE_KEY, JSON.stringify(grant));
 
   // Hand the grant to the worker (dev-mode file handoff; Supabase later).
+  //
+  // demoOwnerPrivateKey/demoSessionPrivateKey are full fund custody — only
+  // include them in this network request if the page itself is being served
+  // from localhost. If `web` were ever deployed to a real host (the repo
+  // ships vercel.json/render.yaml), window.location.hostname would show that
+  // host's domain, not localhost, and we simply never put the keys on the
+  // wire in the first place — the strongest point to stop this, since it
+  // happens before any request leaves the browser at all. The server route
+  // also refuses production requests independently (see api/grants/route.ts)
+  // as a backstop, but that can only reject AFTER the key has already
+  // travelled over the network — this check is what prevents that transit.
   onStatus("handing the grant to the worker…");
   try {
+    const isLocalhost = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+    const handoffBody = isLocalhost
+      ? grant
+      : (() => {
+          const { demoOwnerPrivateKey: _o, demoSessionPrivateKey: _s, ...withoutKeys } = grant;
+          return withoutKeys;
+        })();
     await fetch("/api/grants", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(grant),
+      body: JSON.stringify(handoffBody),
     });
   } catch {
     // Worker handoff failing must not lose the signed grant — it's in localStorage.
