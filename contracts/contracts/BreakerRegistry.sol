@@ -43,6 +43,7 @@ contract BreakerRegistry {
 
     error AlreadyArmed();
     error NotArmed();
+    error NotSelf();
     error NotOwner();
     error NotReporter();
     error BadThreshold();
@@ -54,11 +55,17 @@ contract BreakerRegistry {
     }
 
     /**
-     * @notice Bind a breaker to `account`. First-come owner binding: callable
-     * once per account, by the account itself (sudo call during grant setup)
-     * or by the EOA that will own the configuration.
+     * @notice Bind a breaker to `account`. Callable ONLY by the account itself
+     * (a sudo-signed UserOp during grant setup) — never by an arbitrary EOA on
+     * the account's behalf. `account` addresses are deterministic (CREATE2) and
+     * therefore predictable before deployment; allowing any caller to arm() for
+     * someone else's account let an attacker front-run the real owner and
+     * permanently squat the breaker (e.g. arming with a 100% threshold that
+     * never trips). Self-call closes that: producing a call with
+     * msg.sender == account requires the account's own signing key.
      */
     function arm(address account, address keeper, uint16 maxDrawdownBps) external {
+        if (msg.sender != account) revert NotSelf();
         if (breakers[account].owner != address(0)) revert AlreadyArmed();
         if (maxDrawdownBps == 0 || maxDrawdownBps > 10_000) revert BadThreshold();
         breakers[account] = Breaker({

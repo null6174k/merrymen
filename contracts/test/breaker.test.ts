@@ -27,19 +27,23 @@ async function deployAll() {
 }
 
 describe("BreakerRegistry", () => {
-  it("arms once with first-come owner binding", async () => {
+  it("arms once, self-called by the account, with first-come owner binding", async () => {
     const { registry, keeper, stranger, agentAccount } = await deployAll();
-    await registry.write.arm([agentAccount.account.address, keeper.account.address, 1000]);
+    // arm() must be called BY the account itself (msg.sender == account) —
+    // that's what a sudo-signed UserOp during grant setup looks like.
+    await registry.write.arm([agentAccount.account.address, keeper.account.address, 1000], {
+      account: agentAccount.account,
+    });
     const b = await registry.read.get([agentAccount.account.address]);
     expect(b.maxDrawdownBps).to.equal(1000);
     expect(getAddress(b.keeper)).to.equal(getAddress(keeper.account.address));
     expect(b.tripped).to.equal(false);
 
-    // second arm reverts
+    // second arm (even from the account itself) reverts
     let reverted = false;
     try {
       await registry.write.arm([agentAccount.account.address, stranger.account.address, 500], {
-        account: stranger.account,
+        account: agentAccount.account,
       });
     } catch {
       reverted = true;
@@ -47,12 +51,38 @@ describe("BreakerRegistry", () => {
     expect(reverted, "re-arm must revert").to.equal(true);
   });
 
+  it("rejects arm() from anyone other than the account itself (front-run guard)", async () => {
+    const { registry, keeper, stranger, agentAccount } = await deployAll();
+    // A stranger (or an attacker who predicted the counterfactual address)
+    // must NOT be able to arm() on the account's behalf.
+    let reverted = false;
+    try {
+      await registry.write.arm([agentAccount.account.address, keeper.account.address, 10_000], {
+        account: stranger.account,
+      });
+    } catch {
+      reverted = true;
+    }
+    expect(reverted, "non-self arm must revert").to.equal(true);
+    const b = await registry.read.get([agentAccount.account.address]);
+    expect(b.owner).to.equal("0x0000000000000000000000000000000000000000");
+
+    // the real owner's later self-arm still succeeds — nothing was squatted.
+    await registry.write.arm([agentAccount.account.address, keeper.account.address, 1000], {
+      account: agentAccount.account,
+    });
+    const armed = await registry.read.get([agentAccount.account.address]);
+    expect(getAddress(armed.owner)).to.equal(getAddress(agentAccount.account.address));
+  });
+
   it("rejects zero and >100% thresholds", async () => {
     const { registry, keeper, agentAccount } = await deployAll();
     for (const bps of [0, 10_001]) {
       let reverted = false;
       try {
-        await registry.write.arm([agentAccount.account.address, keeper.account.address, bps]);
+        await registry.write.arm([agentAccount.account.address, keeper.account.address, bps], {
+          account: agentAccount.account,
+        });
       } catch {
         reverted = true;
       }
@@ -63,7 +93,7 @@ describe("BreakerRegistry", () => {
   it("keeper reports ratchet the HWM and do not trip below threshold", async () => {
     const { registry, keeper, agentAccount } = await deployAll();
     const acct = agentAccount.account.address;
-    await registry.write.arm([acct, keeper.account.address, 1000]); // 10%
+    await registry.write.arm([acct, keeper.account.address, 1000], { account: agentAccount.account }); // 10%
 
     await registry.write.reportEquity([acct, U(1000)], { account: keeper.account });
     await registry.write.reportEquity([acct, U(950)], { account: keeper.account }); // -5%
@@ -76,7 +106,7 @@ describe("BreakerRegistry", () => {
   it("trips automatically when a report crosses the threshold, and stays tripped", async () => {
     const { registry, keeper, agentAccount, publicClient } = await deployAll();
     const acct = agentAccount.account.address;
-    await registry.write.arm([acct, keeper.account.address, 1000]);
+    await registry.write.arm([acct, keeper.account.address, 1000], { account: agentAccount.account });
 
     await registry.write.reportEquity([acct, U(1000)], { account: keeper.account });
     const hash = await registry.write.reportEquity([acct, U(900)], { account: keeper.account }); // exactly -10%
@@ -95,7 +125,7 @@ describe("BreakerRegistry", () => {
   it("strangers cannot report; anyone can trip only what the data supports", async () => {
     const { registry, keeper, stranger, agentAccount } = await deployAll();
     const acct = agentAccount.account.address;
-    await registry.write.arm([acct, keeper.account.address, 1000]);
+    await registry.write.arm([acct, keeper.account.address, 1000], { account: agentAccount.account });
     await registry.write.reportEquity([acct, U(1000)], { account: keeper.account });
 
     let reverted = false;
@@ -117,10 +147,10 @@ describe("BreakerRegistry", () => {
 
     // after a legitimate threshold-crossing report... auto-trips; but verify
     // trip() path separately: lower the equity via keeper with a higher threshold first
-    await registry.write.setThreshold([acct, 9_999]);
+    await registry.write.setThreshold([acct, 9_999], { account: agentAccount.account });
     await registry.write.reportEquity([acct, U(500)], { account: keeper.account }); // -50%, below 99.99%
     expect(await registry.read.isTripped([acct])).to.equal(false);
-    await registry.write.setThreshold([acct, 4_000]); // 40% — already exceeded by reported data
+    await registry.write.setThreshold([acct, 4_000], { account: agentAccount.account }); // 40% — already exceeded by reported data
     await registry.write.trip([acct], { account: stranger.account }); // anyone can enforce now
     expect(await registry.read.isTripped([acct])).to.equal(true);
   });
@@ -128,11 +158,11 @@ describe("BreakerRegistry", () => {
   it("owner can halt unconditionally and reset with optional HWM rebase", async () => {
     const { registry, keeper, stranger, agentAccount } = await deployAll();
     const acct = agentAccount.account.address;
-    await registry.write.arm([acct, keeper.account.address, 1000]);
+    await registry.write.arm([acct, keeper.account.address, 1000], { account: agentAccount.account });
     await registry.write.reportEquity([acct, U(1000)], { account: keeper.account });
     await registry.write.reportEquity([acct, U(950)], { account: keeper.account });
 
-    await registry.write.halt([acct]); // owner = deployer wallet (default account)
+    await registry.write.halt([acct], { account: agentAccount.account }); // owner = the account itself (self-armed)
     expect(await registry.read.isTripped([acct])).to.equal(true);
 
     let reverted = false;
@@ -143,7 +173,7 @@ describe("BreakerRegistry", () => {
     }
     expect(reverted, "stranger reset must revert").to.equal(true);
 
-    await registry.write.reset([acct, true]);
+    await registry.write.reset([acct, true], { account: agentAccount.account });
     expect(await registry.read.isTripped([acct])).to.equal(false);
     const b = await registry.read.get([acct]);
     expect(b.hwmUsdg).to.equal(U(950)); // rebased to last equity
@@ -166,7 +196,7 @@ describe("KernelBreakerPolicy", () => {
     const wallet = agentAccount; // plays the smart account calling the policy
 
     await policy.write.onInstall([installData(registry.address)], { account: wallet.account });
-    await registry.write.arm([wallet.account.address, keeper.account.address, 1000]);
+    await registry.write.arm([wallet.account.address, keeper.account.address, 1000], { account: wallet.account });
     await registry.write.reportEquity([wallet.account.address, U(1000)], { account: keeper.account });
 
     const ok = await policy.simulate.checkUserOpPolicy([ID, NOOP_USER_OP], { account: wallet.account });
