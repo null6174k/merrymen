@@ -1,0 +1,434 @@
+/*
+ * Wave 2 · the public profile: stats line, book switch, chart windows and
+ * TOP TRADES. A file of its own, imported once by App beside the Profile
+ * import, for the reason skeleton.css is one: node cannot import CSS, and the
+ * test runner renders Profile directly. It also keeps these rules out of
+ * terminal.css, which several changes append to at once.
+ */
+
+:where(.terminal-host) .profile-stats {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--tx-2);
+  line-height: 1.5;
+}
+
+:where(.terminal-host) .public-performance-numbers {
+  flex-wrap: wrap;
+  gap: 18px 24px;
+}
+
+:where(.terminal-host) .profile-current-value {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+:where(.terminal-host) .profile-current-value > strong {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(.terminal-host) .profile-pnl,
+:where(.terminal-host) .profile-current-value > small {
+  display: block;
+  margin-top: 6px;
+  color: var(--tx-2);
+  font-size: 12px;
+}
+
+/* ── the owner's book switch ─────────────────────────────────────────────── */
+:where(.terminal-host) .profile-book {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 4px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+:where(.terminal-host) .profile-book strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+}
+:where(.terminal-host) .profile-book small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--tx-2);
+}
+:where(.terminal-host) .profile-book .profile-book-error {
+  color: var(--down);
+}
+
+/* ── chart windows ───────────────────────────────────────────────────────── */
+:where(.terminal-host) .profile-chart-windows {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+:where(.terminal-host) .profile-chart-windows button {
+  min-height: 32px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--tx-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+:where(.terminal-host) .profile-chart-windows button[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--tx);
+  box-shadow: inset 0 0 0 1px var(--lime);
+}
+:where(.terminal-host) .profile-chart-windows button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ── TOP TRADES ──────────────────────────────────────────────────────────── */
+:where(.terminal-host) .profile-top-trades {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+:where(.terminal-host) .profile-top-trade {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+:where(.terminal-host) .profile-top-trade:last-child {
+  border-bottom: 0;
+}
+:where(.terminal-host) .profile-top-rank {
+  width: 26px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--faint);
+}
+:where(.terminal-host) .profile-top-trade .coin {
+  width: 30px;
+  height: 30px;
+}
+:where(.terminal-host) .profile-top-name {
+  flex: 1;
+  min-width: 0;
+}
+:where(.terminal-host) .profile-top-name strong,
+:where(.terminal-host) .profile-top-name small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:where(.terminal-host) .profile-top-name strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+:where(.terminal-host) .profile-top-name small {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--tx-2);
+}
+:where(.terminal-host) .profile-top-figure {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+:where(.terminal-host) .profile-top-figure.up {
+  color: var(--up);
+}
+:where(.terminal-host) .profile-top-figure.down {
+  color: var(--down);
+}
+:where(.terminal-host) .profile-top-figure small {
+  font-weight: 400;
+  color: var(--tx-2);
+}
+
+/* ── the swaps table (SwapsTable.tsx) — the profile's and the desk's ──────── */
+:where(.terminal-host) .swaps-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+:where(.terminal-host) .swaps-tabs button {
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--tx-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+:where(.terminal-host) .swaps-tabs button[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--tx);
+}
+:where(.terminal-host) .swaps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+:where(.terminal-host) .swap-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+:where(.terminal-host) .swap-row:last-child {
+  border-bottom: 0;
+}
+:where(.terminal-host) .swap-pill {
+  flex-shrink: 0;
+  min-width: 44px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  background: var(--raised);
+  color: var(--tx-2);
+}
+:where(.terminal-host) .swap-pill.buy {
+  background: #13251c;
+  color: var(--up);
+}
+:where(.terminal-host) .swap-pill.sell {
+  background: #2d1920;
+  color: var(--down);
+}
+:where(.terminal-host) .swap-pill.tried {
+  color: var(--faint);
+}
+:where(.terminal-host) .swap-token {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+:where(.terminal-host) .swap-token .coin {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+:where(.terminal-host) .swap-coin {
+  min-width: 0;
+}
+:where(.terminal-host) .swap-coin strong,
+:where(.terminal-host) .swap-coin small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:where(.terminal-host) .swap-coin strong {
+  font-weight: 600;
+}
+:where(.terminal-host) .swap-coin small {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--tx-2);
+}
+:where(.terminal-host) .swap-coin .swap-why {
+  color: var(--faint);
+}
+:where(.terminal-host) .swap-figures {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+:where(.terminal-host) .swap-figures strong {
+  font-weight: 600;
+}
+:where(.terminal-host) .swap-pnl {
+  font-size: 11px;
+  font-weight: 600;
+}
+:where(.terminal-host) .swap-pnl.up {
+  color: var(--up);
+}
+:where(.terminal-host) .swap-pnl.down {
+  color: var(--down);
+}
+:where(.terminal-host) .swap-pnl-image {
+  min-height: 32px;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--tx-2);
+  font-size: 11px;
+}
+:where(.terminal-host) .swap-pnl-image:hover {
+  background: var(--raised);
+  color: var(--tx);
+}
+:where(.terminal-host) .swap-pnl-image:focus-visible,
+:where(.terminal-host) .pnl-card-dialog :is(button, a):focus-visible {
+  outline: 2px solid var(--tx-2);
+  outline-offset: 3px;
+}
+
+/* Portalled outside the portfolio dialog so native modal focus and printing
+   work on a phone as well as a desktop. Only the PNG enters the printout. */
+.terminal-host.pnl-card-layer {
+  min-height: 0;
+}
+:where(.terminal-host) .pnl-card-dialog {
+  width: min(760px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 20px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--tx);
+}
+:where(.terminal-host) .pnl-card-dialog::backdrop {
+  background: rgb(0 0 0 / 75%);
+}
+:where(.terminal-host) .pnl-card-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+:where(.terminal-host) .pnl-card-toolbar h2 {
+  margin: 0;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+:where(.terminal-host) .pnl-card-note {
+  margin: 12px 0 20px;
+  color: var(--tx-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+/* The Share/Copy status line stays mounted so it is announced; until it has
+   something to say it takes no space. */
+:where(.terminal-host) .pnl-card-note:empty {
+  margin: 0;
+}
+:where(.terminal-host) .pnl-card-dialog :is(button, a[download]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--tx);
+  font-size: 14px;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+:where(.terminal-host) .pnl-card-dialog button:disabled {
+  opacity: .45;
+  cursor: wait;
+}
+:where(.terminal-host) .pnl-card-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: max(80px, calc(100dvh - 250px));
+  object-fit: contain;
+  border-radius: 8px;
+}
+:where(.terminal-host) .pnl-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+:where(.terminal-host) .pnl-card-actions a[download] {
+  background: var(--tx);
+  color: var(--card);
+}
+:where(.terminal-host) .pnl-card-status {
+  padding: 30px 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+@media print {
+  body:has(.pnl-card-layer) > :not(.pnl-card-layer) {
+    display: none !important;
+  }
+  body:has(.pnl-card-layer),
+  .terminal-host.pnl-card-layer {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: white !important;
+  }
+  :where(.terminal-host) .pnl-card-dialog {
+    position: static !important;
+    width: 100%;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+    background: white;
+  }
+  :where(.terminal-host) .pnl-card-dialog::backdrop,
+  :where(.terminal-host) .pnl-card-dialog > :not(.pnl-card-image) {
+    display: none !important;
+  }
+  :where(.terminal-host) .pnl-card-image {
+    max-height: 95vh;
+    object-fit: contain;
+    border-radius: 0;
+    break-inside: avoid;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+:where(.terminal-host) .swap-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+  min-width: 34px;
+  font-size: 11px;
+  color: var(--faint);
+}
+:where(.terminal-host) .swap-meta em {
+  font-style: normal;
+  color: var(--tx-2);
+}
+:where(.terminal-host) .swap-tried {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--tx-2);
+}
+:where(.terminal-host) .swap-age {
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+}

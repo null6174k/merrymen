@@ -1,7 +1,7 @@
 {
   "name": "merrymen",
-  "version": "0.17.0",
-  "description": "Trading agents you never have to trust — self-hosted, keys stay on your machine, caps enforced by the account contract on-chain. For Robinhood Chain; Telegram control; write-your-own strategies.",
+  "version": "0.21.0",
+  "description": "Autonomous trading agents with signed on-chain call permissions and expiry, plus worker-enforced daily budgets and drawdown checks. For Robinhood Chain; hosted or self-hosted.",
   "license": "MIT",
   "homepage": "https://merrymen.dev",
   "repository": {
@@ -12,7 +12,7 @@
     "url": "https://github.com/millw14/merrymen/issues"
   },
   "engines": {
-    "node": ">=22.12"
+    "node": "^22.13.0 || >=23.4.0"
   },
   "bin": {
     "merrymen": "cli/bin.mjs"
@@ -21,44 +21,110 @@
     "cli",
     "web",
     "worker",
+    "pnl/PNL.jpg",
     "packages/core",
+    "sdk",
     "strategies",
     "tsconfig.json",
     "README.md",
     "!web/.next/cache",
+    "!web/.next/trace",
     "!web/tsconfig.tsbuildinfo",
     "!web/public/merrymenlogo.png",
-    "!**/*.test.ts"
+    "!**/.env",
+    "!**/.env.*",
+    "!**/*.test.ts",
+    "!**/*.test.mjs",
+    "!worker/src/perps/fixtures"
   ],
   "scripts": {
     "onboard": "node cli/bin.mjs onboard",
     "start": "node cli/bin.mjs start",
     "doctor": "node cli/bin.mjs doctor",
+    "check:solana-rpc": "node --env-file=.env.solana.local --import tsx worker/src/solana-rpc-check.ts",
+    "solana:paper": "node --env-file-if-exists=.env.solana.local --import tsx worker/src/solana-paper-cli.ts",
+    "start:solana": "node --env-file-if-exists=.env.solana.local --import tsx worker/src/solana-agent-cli.ts",
+    "solana:hold": "node --env-file-if-exists=.env.solana.local --import tsx worker/src/solana-hold-cli.ts",
+    "solana:resolve": "node --env-file-if-exists=.env.solana.local --import tsx worker/src/solana-resolve-cli.ts",
+    "solana:recover": "node --import tsx worker/src/solana-recover-cli.ts",
     "status": "node cli/bin.mjs status",
-    "build": "cd web && next build",
+    "export": "node cli/bin.mjs export",
+    "verify": "node cli/bin.mjs verify",
+    "build": "node sdk/build.mjs && cd web && next build",
+    "build:sdk": "node sdk/build.mjs",
+    "start:web": "cd web && next start -H 0.0.0.0 -p ${PORT:-3100}",
+    "start:orchestrator": "node --import tsx worker/src/orchestrator.ts",
+    "start:recovery-replies": "node --import tsx worker/src/recovery-replies.ts",
     "prepare": "node cli/build.mjs",
-    "prepublishOnly": "node cli/prepublish.mjs",
+    "prepublishOnly": "node cli/publish-guard.mjs",
+    "pack:release": "node sdk/build.mjs && node cli/prepublish.mjs && node cli/pack-runtime.mjs",
     "dev:web": "cd web && next dev -p 3100 -H 127.0.0.1",
     "dev:worker": "tsx worker/src/index.ts",
-    "test": "tsx --test \"worker/src/**/*.test.ts\"",
+    "test": "tsx --test \"worker/src/**/*.test.ts\" \"web/src/**/*.test.ts\" \"packages/*/src/**/*.test.ts\" \"sdk/*.test.ts\" \"cli/*.test.mjs\" \"scripts/ci/*.test.mjs\" \"site/app/**/*.test.ts\"",
     "test:contracts": "cd contracts && npm test",
-    "typecheck": "tsc --noEmit -p worker && tsc --noEmit -p web"
+    "typecheck": "tsc --noEmit -p worker && tsc --noEmit -p web && tsc --noEmit -p browser && tsc --noEmit -p sdk",
+    "prepack": "node cli/publish-guard.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.110.0",
+    "@gloamtrade/sdk": "0.4.1",
+    "@modelcontextprotocol/server": "^2.1.0",
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "@privy-io/node": "^0.34.0",
+    "@privy-io/react-auth": "^3.51.1",
+    "@solana-program/memo": "0.10.0",
+    "@solana-program/system": "0.10.0",
+    "@solana-program/token": "0.9.0",
+    "@solana/kit": "5.5.1",
+    "@stripe/stripe-js": "^9.15.0",
+    "@tanstack/react-query": "^5.104.0",
     "@zerodev/ecdsa-validator": "^5.4.9",
     "@zerodev/permissions": "^5.6.3",
     "@zerodev/sdk": "^5.5.10",
-    "next": "^15.1.0",
+    "@zerodev/webauthn-key": "^5.5.0",
+    "esbuild": "0.28.1",
+    "lightweight-charts": "^5.2.1",
+    "lucide-react": "^1.41.0",
+    "next": "^15.5.29",
+    "qrcode-generator": "2.0.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "sharp": "^0.35.5",
+    "snarkjs": "0.7.6",
+    "three": "0.186.1",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
-    "viem": "^2.28.0"
+    "viem": "^2.28.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@npmcli/arborist": "9.9.2",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0"
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "0.186.0",
+    "jsdom": "^29.1.1",
+    "npm-packlist": "10.0.4"
+  },
+  "overrides": {
+    "postcss": "^8.5.28",
+    "ws@^8.0.0": "^8.22.0",
+    "bn.js@^4.0.0": "^4.12.5",
+    "uuid@>=8 <11.1.1": "^11.1.1",
+    "@walletconnect/utils@~2.21.0": "2.21.9",
+    "jsonpath": {
+      "underscore": "1.13.8"
+    },
+    "@coinbase/cdp-sdk": {
+      "zod": "$zod"
+    },
+    "@reown/appkit-wallet": {
+      "zod": "$zod"
+    },
+    "x402": {
+      "zod": "$zod"
+    }
   }
 }

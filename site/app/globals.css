@@ -2,28 +2,28 @@
    Fonts: Bricolage Grotesque (display) · Inter (text) · JetBrains Mono (code), all OFL. */
 
 :root {
-  --bg: #070a08;
-  --bg-1: #0b0f0c;
-  --bg-2: #10160f; /* card */
-  --bg-3: #182018;
-  --border: #202a22;
-  --border-soft: #19211b;
-  --line: #2a352c;
+  --bg: #070806;
+  --bg-1: #0c0d0a;
+  --bg-2: #12130f;
+  --bg-3: #1a1b16;
+  --border: #24261e;
+  --border-soft: #24261e;
+  --line: #24261e;
 
-  --text: #edf2ec;
-  --text-2: #c3cec4;
-  --text-dim: #8b9a8e;
-  --text-faint: #566258;
+  --text: #ecece4;
+  --text-2: #abada1;
+  --text-dim: #abada1;
+  --text-faint: #898c80;
 
-  --lime: #b6e226;
-  --lime-2: #cbf24a;
-  --green: #3ad884;
+  --lime: #a5ce1f;
+  --lime-2: #b9df42;
+  --green: #3dd68c;
   --gold: #eab308;
-  --red: #ef5a5a;
+  --red: #ff5c71;
 
   --maxw: 1200px;
-  --radius: 14px;
-  /* next/font sets --font-sans (Hanken Grotesk, with its own fallback) on <html>.
+  --radius: 16px;
+  /* next/font sets --font-sans (DM Sans, with its own fallback) on <html>.
      One refined family for everything, headings included. */
   --font-display: var(--font-sans);
   --font-mono: var(--font-mono-jb), ui-monospace, "SF Mono", Menlo, monospace;
@@ -280,6 +280,9 @@ code.inline {
 .cta .wordmark-wrap { margin-top: 24px; }
 .cta h2 { font-size: clamp(32px, 5vw, 60px); margin: 0; }
 .cta p { color: var(--text-dim); margin: 18px auto 0; max-width: 46ch; font-size: 17px; }
+/* Needs `p.cta-note`, not `.cta-note` — `.cta p` above is more specific and
+   would otherwise win on colour and size. */
+.cta p.cta-note { color: var(--text-faint); font-size: 13.5px; line-height: 1.65; margin: 22px auto 0; max-width: 62ch; }
 
 /* ---------- footer ---------- */
 footer.foot { border-top: 1px solid var(--border-soft); padding: 64px 0 44px; margin-top: 40px; }
@@ -319,7 +322,7 @@ footer.foot { border-top: 1px solid var(--border-soft); padding: 64px 0 44px; ma
 .doc-body h1 { font-size: 46px; margin: 0 0 10px; }
 .doc-lead { color: var(--text-dim); font-size: 18px; margin: 0 0 32px; }
 .doc-body h2 { font-size: 26px; margin: 54px 0 6px; scroll-margin-top: 90px; }
-.doc-body h3 { font-family: var(--font-display); font-size: 18px; margin: 28px 0 4px; }
+.doc-body h3 { font-size: 22px; margin: 28px 0 4px; }
 .doc-body p, .doc-body li { color: var(--text-dim); font-size: 15.5px; line-height: 1.78; }
 .doc-body ul, .doc-body ol { padding-left: 22px; }
 .doc-body li { margin: 6px 0; }
@@ -344,7 +347,7 @@ footer.foot { border-top: 1px solid var(--border-soft); padding: 64px 0 44px; ma
 }
 .tier-card.compact { align-items: flex-start; }
 .tier-emoji { font-size: 30px; line-height: 1; }
-.tier-name { font-family: var(--font-display); font-size: 17px; color: var(--text); font-weight: 700; }
+.tier-name { font-family: var(--font-serif), "Iowan Old Style", Palatino, Georgia, serif; font-size: 22px; color: var(--text); font-weight: 500; }
 .tier-min { font-size: 12.5px; color: var(--text-dim); }
 .tier-sym { color: var(--gold); font-weight: 600; }
 .tier-discount {
@@ -409,9 +412,6 @@ footer.foot { border-top: 1px solid var(--border-soft); padding: 64px 0 44px; ma
 /* backstop: if the motion layer never ran, force everything visible */
 .fx-done [data-reveal] { opacity: 1 !important; transform: none !important; clip-path: none !important; }
 
-/* magnetic wrapper — the JS drifts this toward the cursor; it eases back on leave */
-.mag { display: inline-flex; transition: transform .4s cubic-bezier(0.16, 1, 0.3, 1); }
-
 /* nav: fully transparent so the background runs straight through; once you
    scroll, only a faint frost (no colour band, no divider) aids legibility */
 .nav.scrolled {
@@ -446,5 +446,368 @@ footer.foot { border-top: 1px solid var(--border-soft); padding: 64px 0 44px; ma
   .marquee-track { animation: none; }
   .nav-links a::after { display: none; }
   .nav-links a > span { transition: none; }
-  .mag { transition: none; }
+}
+
+/* ---------- live pages: /watch tape + /memescope ---------- */
+/* Two read-only views over public chain data. They share the status dot, the
+   monospace numeric treatment, and the note blocks under each. */
+
+.watch-page, .scope-page { padding: 90px 0 40px; }
+.watch-page h1, .scope-page h1 { font-size: clamp(44px, 6vw, 76px); line-height: 1.05; letter-spacing: -.02em; margin: 0; }
+@media (min-width: 901px) {
+  .watch-page h1, .scope-page h1 { font-size: 52px; }
+}
+.watch-lede { color: var(--text-dim); font-size: 17px; max-width: 62ch; margin: 20px 0 0; line-height: 1.6; }
+
+.watch-form { display: flex; gap: 12px; flex-wrap: wrap; margin: 34px 0 0; }
+.watch-input {
+  flex: 1 1 420px; min-width: 0;
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 12px;
+  color: var(--text); font-family: var(--font-mono); font-size: 14px; padding: 14px 16px;
+}
+.watch-input:focus { outline: none; border-color: var(--line); background: var(--bg-3); }
+.watch-input::placeholder { color: var(--text-faint); }
+
+.watch-status, .scope-status {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  margin: 22px 0 0; color: var(--text-dim); font-family: var(--font-mono); font-size: 12.5px;
+}
+.watch-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); flex: none; }
+.watch-dot-live { background: var(--green); animation: watch-pulse 2s ease-in-out infinite; }
+.watch-dot-loading { background: var(--gold); animation: watch-pulse 1s ease-in-out infinite; }
+.watch-dot-error { background: var(--red); }
+@keyframes watch-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.watch-warn { color: var(--gold); }
+.watch-error { color: var(--red); margin: 16px 0 0; font-size: 14px; }
+.watch-empty, .scope-empty { color: var(--text-dim); margin: 26px 0 0; max-width: 66ch; line-height: 1.6; font-size: 15px; }
+
+/* The tape. Rows are a grid on desktop and stack on mobile; the amounts stay
+   monospace everywhere so figures line up column-wise while scrolling. */
+.tape, .scope { list-style: none; margin: 26px 0 0; padding: 0; border-top: 1px solid var(--border-soft); }
+.tape-row, .scope-row {
+  display: grid; align-items: center; gap: 14px;
+  padding: 13px 4px; border-bottom: 1px solid var(--border-soft);
+}
+.tape-row { grid-template-columns: 92px 1fr auto; }
+.scope-row { grid-template-columns: 1fr 92px auto auto; }
+.tape-row:hover, .scope-row:hover { background: var(--bg-1); }
+
+.tape-when, .scope-age { color: var(--text-faint); font-family: var(--font-mono); font-size: 12px; }
+.tape-what { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 13.5px; }
+.leg-out { color: var(--text-2); }
+.leg-in { color: var(--lime); }
+.leg-arrow { color: var(--text-faint); }
+/* A one-sided transfer is a deposit or a withdrawal, not a swap — tint the
+   whole row so it doesn't read as trading activity at a glance. */
+.tape-in .tape-what, .tape-out .tape-what { opacity: 0.82; }
+
+.tape-link, .scope-link {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--text-faint); font-family: var(--font-mono); font-size: 11.5px;
+  text-transform: uppercase; letter-spacing: 0.08em; white-space: nowrap;
+}
+.tape-link:hover, .scope-link:hover { color: var(--lime); }
+
+.scope-sym { font-weight: 600; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+.scope-pair { color: var(--text-faint); font-weight: 400; font-size: 13px; }
+.scope-unknown { color: var(--text-faint); font-style: italic; font-weight: 400; }
+.scope-addr { font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
+.scope-addr:hover { color: var(--text); }
+
+.watch-notes { margin: 58px 0 0; border-top: 1px solid var(--border-soft); padding-top: 34px; }
+.watch-notes h3 { font-size: 17px; margin: 26px 0 8px; color: var(--text); }
+.watch-notes h3:first-child { margin-top: 0; }
+.watch-notes p { color: var(--text-dim); margin: 0; max-width: 74ch; line-height: 1.65; font-size: 15px; }
+.watch-foot { color: var(--text-faint); font-size: 12.5px; margin: 22px 0 0; }
+
+@media (max-width: 720px) {
+  .tape-row { grid-template-columns: 1fr auto; }
+  .tape-when { grid-column: 1 / -1; }
+  .scope-row { grid-template-columns: 1fr auto; row-gap: 6px; }
+  .scope-age { grid-row: 2; grid-column: 1; }
+  .scope-addr { grid-row: 2; grid-column: 2; text-align: right; }
+  .scope-link { display: none; }
+}
+
+/* ---------- iOS beta signup ---------- */
+
+/* Visible to screen readers, invisible on screen. The email input needs a real
+   <label>, and the design has no room for one above a single-field row. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.beta-signup { max-width: 520px; }
+
+.beta-row { display: flex; gap: 10px; flex-wrap: wrap; }
+
+.beta-input {
+  flex: 1 1 240px;
+  min-width: 0;
+  background: var(--bg-2, #16211c);
+  border: 1px solid var(--border, #26362f);
+  border-radius: 12px;
+  padding: 13px 15px;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+}
+.beta-input::placeholder { color: #7f958b; }
+.beta-input:focus-visible { outline: 2px solid #34d399; outline-offset: -2px; border-color: transparent; }
+.beta-input[aria-invalid="true"] { border-color: rgba(251, 113, 133, 0.55); }
+
+/* The honeypot. Positioned off-screen rather than display:none — some bots skip
+   display:none inputs, and skipping it is the behaviour we want to catch. */
+.beta-hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.beta-note { margin-top: 12px; font-size: 13px; line-height: 1.55; opacity: 0.72; }
+.beta-error { color: var(--red); opacity: 1; }
+.beta-note[role="alert"] { opacity: 1; }
+.beta-count { margin-top: 10px; font-size: 13px; opacity: 0.6; }
+.beta-done { display: flex; align-items: center; gap: 9px; font-size: 15px; color: var(--green); }
+
+@media (max-width: 460px) {
+  .beta-row > .btn { width: 100%; justify-content: center; }
+}
+
+.beta-block { margin-top: 42px; padding-top: 30px; border-top: 1px solid var(--border, #26362f); }
+.beta-head { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; margin: 0 0 8px; }
+.beta-lede { margin: 0 0 16px; max-width: 520px; font-size: 14.5px; line-height: 1.6; opacity: 0.78; }
+
+/* ---------- /dashboard: an agent's holdings, read from the chain ---------- */
+
+.dash { max-width: 760px; }
+
+.dash-form { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.dash-form .beta-input { flex: 1 1 320px; }
+
+.dash-sub { font-size: 13.5px; opacity: 0.7; margin: 0 0 22px; }
+.dash-error { color: var(--red); font-size: 14px; line-height: 1.55; margin: 0 0 18px; max-width: 620px; }
+
+.dash-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding: 20px 0 18px;
+  border-top: 1px solid var(--border, #26362f);
+}
+
+.dash-label { font-size: 11px; text-transform: uppercase; letter-spacing: 1.3px; opacity: 0.55; }
+.dash-big { font-size: 40px; font-weight: 700; letter-spacing: -1px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.dash-unit { font-size: 15px; font-weight: 400; opacity: 0.5; letter-spacing: 0; }
+
+.dash-chips { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 6px; }
+.dash-chip {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #26362f);
+  background: var(--bg-2, #16211c);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dash-chip-warn { color: var(--gold); border-color: rgba(234, 179, 8, 0.35); background: rgba(234, 179, 8, 0.1); }
+
+.dash-hint {
+  font-size: 13.5px;
+  line-height: 1.6;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(234, 179, 8, 0.3);
+  background: rgba(234, 179, 8, 0.08);
+  color: var(--gold);
+  max-width: 640px;
+}
+
+/* The table scrolls inside its own box so a long symbol never makes the PAGE
+   scroll sideways on a phone. */
+.dash-table-wrap { overflow-x: auto; margin: 4px 0 14px; }
+.dash-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.dash-table th {
+  text-align: left;
+  font-weight: 400;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  opacity: 0.5;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--border, #26362f);
+}
+.dash-table td { padding: 11px 0; border-bottom: 1px solid var(--border, #26362f); }
+.dash-table .num { text-align: right; font-variant-numeric: tabular-nums; padding-left: 16px; }
+.dash-table th.num { text-align: right; }
+.dash-empty { opacity: 0.6; padding: 22px 0; }
+.dash-dim { opacity: 0.45; }
+
+.dash-note { font-size: 12.5px; line-height: 1.6; opacity: 0.62; margin: 0 0 10px; max-width: 640px; }
+
+@media (max-width: 520px) {
+  .dash-big { font-size: 32px; }
+  .dash-form .btn { width: 100%; justify-content: center; }
+}
+
+/* ════════════════════════════════════════════════════════════════════
+   /app — the mobile app's page. COMPOSED AT 390px FIRST; the desktop
+   layout is the adaptation. Art is generated (public/app/*.webp) and
+   always sits under a veil so the site's text contrast never depends
+   on what a diffusion model happened to paint.
+   ════════════════════════════════════════════════════════════════════ */
+
+.apppage { overflow-x: clip; }
+
+/* ── hero ── */
+.app-hero { position: relative; min-height: 92svh; display: flex; align-items: flex-end; isolation: isolate; }
+.app-hero-art {
+  position: absolute; inset: 0; z-index: -2;
+  background-image: url("/app/hero.webp");
+  background-size: cover; background-position: 50% 28%;
+}
+.app-hero-veil {
+  position: absolute; inset: 0; z-index: -1;
+  background:
+    linear-gradient(180deg, rgba(7,10,8,0.55) 0%, rgba(7,10,8,0.15) 34%, rgba(7,10,8,0.62) 68%, var(--bg) 96%),
+    radial-gradient(120% 60% at 50% 100%, rgba(7,10,8,0.55), transparent 60%);
+}
+.app-hero-inner { padding-top: 20svh; padding-bottom: 3rem; }
+.app-hero h1 { font-size: clamp(2.6rem, 11vw, 4.6rem); line-height: 1.02; margin: 0.55rem 0 0.9rem; color: #f1eee4; text-shadow: 0 2px 24px rgba(0,0,0,0.55); }
+.app-lede { max-width: 34rem; color: #bdc5bb; font-size: 1.06rem; text-shadow: 0 1px 12px rgba(0,0,0,0.6); }
+.app-hero .tag { color: #adb7ac; }
+.app-hero .tag .n { color: #a6ca58; }
+.app-hero-cta { display: flex; flex-wrap: wrap; gap: 0.7rem; margin-top: 1.4rem; }
+.app-hero-fine { color: var(--text-dim); font-size: 0.84rem; margin-top: 1rem; max-width: 34rem; }
+.app-hero-fine em { color: var(--text-2); font-style: normal; }
+
+/* ── phone mock section ── */
+.app-phone-section { display: flex; flex-direction: column; gap: 2.2rem; padding-top: 4.5rem; padding-bottom: 4.5rem; }
+.app-phone-copy h2 { font-size: clamp(1.9rem, 7vw, 2.8rem); margin: 0.5rem 0 0.8rem; }
+.app-phone-copy p { color: var(--text-2); max-width: 36rem; }
+.app-phone-stage { display: flex; justify-content: center; }
+.app-phone {
+  width: min(320px, 82vw);
+  border-radius: 42px;
+  padding: 12px;
+  background: linear-gradient(160deg, #262e26, #10160f 60%);
+  border: 1px solid var(--line);
+  box-shadow:
+    0 40px 80px -30px rgba(0,0,0,0.8),
+    0 0 0 1px rgba(182,226,38,0.06),
+    0 0 90px -30px rgba(182,226,38,0.22);
+  position: relative;
+}
+.app-phone-notch {
+  position: absolute; top: 22px; left: 50%; transform: translateX(-50%);
+  width: 88px; height: 22px; border-radius: 12px; background: #060806; z-index: 2;
+}
+.app-screen {
+  border-radius: 32px; background: #0a0e0a; color: #f1eee4; border: 1px solid #141a14;
+  padding: 3.2rem 1.1rem 1.4rem; min-height: 560px;
+  display: flex; flex-direction: column; gap: 0.55rem;
+  font-size: 0.86rem;
+}
+.scr-row { display: flex; justify-content: space-between; align-items: center; }
+.scr-name { font-weight: 600; }
+.scr-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+.scr-equity { display: flex; align-items: baseline; gap: 0.4rem; margin-top: 0.4rem; }
+.scr-big { font-family: var(--font-mono); font-size: 2rem; font-weight: 600; letter-spacing: -0.02em; }
+.scr-unit { color: var(--text-dim); font-size: 0.8rem; }
+.scr-delta { color: var(--green); font-family: var(--font-mono); font-size: 0.78rem; }
+.scr-spark { width: 100%; height: 58px; margin: 0.35rem 0; }
+.scr-split { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; padding: 0.6rem 0; border-top: 1px solid #141a14; border-bottom: 1px solid #141a14; }
+.scr-split > div { display: flex; flex-direction: column; gap: 0.1rem; }
+.scr-label { color: var(--text-faint); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.scr-val { font-family: var(--font-mono); font-size: 0.86rem; }
+.scr-list { display: flex; flex-direction: column; }
+.scr-li { display: flex; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid #10150f; font-family: var(--font-mono); font-size: 0.76rem; }
+.scr-ok { color: var(--text-2); }
+.scr-no { color: var(--red); }
+.scr-fade { opacity: 0.55; }
+
+/* ── truths ── */
+.app-truths { padding-bottom: 4.5rem; }
+.app-truths h2 { font-size: clamp(1.9rem, 7vw, 2.8rem); margin: 0.5rem 0 1.4rem; }
+.app-truth-grid { display: grid; gap: 1rem; }
+.app-truth {
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 1.35rem 1.4rem;
+}
+.app-truth h3 { margin: 0 0 0.5rem; font-size: 1.08rem; color: var(--lime-2); }
+.app-truth p { margin: 0; color: var(--text-2); font-size: 0.95rem; }
+.mono-chip {
+  font-family: var(--font-mono); font-size: 0.82em; color: var(--lime);
+  background: color-mix(in srgb, var(--lime) 10%, transparent);
+  padding: 0.08em 0.4em; border-radius: 6px; white-space: nowrap;
+}
+
+/* ── campfire band ── */
+.app-camp { position: relative; isolation: isolate; padding: 5.5rem 0; }
+.app-camp-art {
+  position: absolute; inset: 0; z-index: -2;
+  background-image: url("/app/camp.webp");
+  background-size: cover; background-position: 50% 55%;
+}
+.app-camp-veil {
+  position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(180deg, var(--bg) 0%, rgba(7,10,8,0.42) 26%, rgba(7,10,8,0.5) 72%, var(--bg) 100%);
+}
+.app-camp-inner h2 { font-size: clamp(1.9rem, 7vw, 2.8rem); margin: 0.5rem 0 0.8rem; text-shadow: 0 2px 18px rgba(0,0,0,0.65); }
+.app-camp-inner p { max-width: 36rem; color: var(--text-2); text-shadow: 0 1px 12px rgba(0,0,0,0.7); }
+
+/* ── honesty card ── */
+.app-honest { padding: 4.5rem 0 0; }
+.app-honest-card {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 1.5rem 1.5rem;
+  background:
+    linear-gradient(180deg, rgba(7,10,8,0.88), rgba(7,10,8,0.94)),
+    url("/app/canopy.webp") center / cover;
+}
+.app-honest-card h3 { margin: 0 0 0.6rem; color: var(--lime-2); font-size: 1.12rem; }
+.app-honest-card p { color: var(--text-2); margin: 0 0 0.7rem; max-width: 40rem; }
+.app-honest-sub { color: var(--text-dim); font-size: 0.9rem; }
+
+/* ── get it ── */
+.app-get { padding: 4.5rem 0 5.5rem; }
+.app-get h2 { font-size: clamp(1.9rem, 7vw, 2.8rem); margin: 0.5rem 0 1.4rem; }
+.app-get-grid { display: grid; gap: 1rem; }
+.app-get-card {
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 1.4rem 1.4rem 1.5rem;
+  display: flex; flex-direction: column; gap: 0.7rem; align-items: flex-start;
+}
+.app-get-card h3 { margin: 0; font-size: 1.1rem; }
+.app-get-card p { margin: 0; color: var(--text-2); font-size: 0.95rem; }
+.app-get-foot { color: var(--text-dim); font-size: 0.9rem; margin-top: 1.4rem; }
+
+/* ── desktop adaptation ── */
+@media (min-width: 860px) {
+  .app-hero { min-height: 88vh; }
+  .app-hero-inner { padding-bottom: 4.5rem; }
+  .app-phone-section { flex-direction: row; align-items: center; gap: 4rem; }
+  .app-phone-copy { flex: 1; }
+  .app-phone-stage { flex: 0 0 360px; }
+  .app-truth-grid { grid-template-columns: repeat(3, 1fr); }
+  .app-get-grid { grid-template-columns: 1fr 1fr; }
+  .app-camp { padding: 8rem 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apppage * { transition: none !important; animation: none !important; }
 }

@@ -21,20 +21,28 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { fsyncDirSync, writeFileAtomicSync } from "./atomic-write.mjs";
 import { banner, c, spinner, type as typeOut, withSpinner } from "./ui.mjs";
 
 // Where the PACKAGE lives (npm global dir or a checkout) — code, never data.
+import { installService, serviceLogTail, serviceStatus, uninstallService } from "./service.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Where the USER's data lives — settings, grant, ledger, strategies.
 const HOME = process.env.MERRYMEN_HOME ?? path.join(os.homedir(), ".merrymen");
 const SETTINGS = path.join(HOME, "settings.json");
 const GRANT = path.join(HOME, "grant.json");
+/** The local Perps wallet's grant, in its own home (worker/src/home.ts purposeHome). */
+const PERPS_GRANT = path.join(HOME, "accounts", "perps", "grant.json");
+// The Perps home's settings: a kill turns its paper strategy off (worker/src/perps-kill.ts).
+const PERPS_SETTINGS = path.join(HOME, "accounts", "perps", "settings.json");
 const HEARTBEAT = path.join(HOME, "heartbeat.json");
 const DB = path.join(HOME, "merrymen.db");
 const STRATEGIES = path.join(HOME, "strategies");
@@ -42,6 +50,11 @@ const STRATEGIES = path.join(HOME, "strategies");
 // a single slot, so replacing or killing a wallet archives the old one here first
 // (with its owner key) instead of stranding whatever's still funded in it.
 const GRANTS_ARCHIVE = path.join(HOME, "grants");
+// The worker's pause marker, and what it holds when a kill set it — the same
+// sentence as KILL_PAUSE_NOTE in worker/src/home.ts (grant-archive-durable.test.ts
+// holds the two equal).
+const PAUSED = path.join(HOME, "paused");
+const KILL_PAUSE_NOTE = "paused by a kill that could not archive the owner key, so it kept the grant";
 const PKG_STRATEGIES = path.join(ROOT, "strategies");
 const WELCOMED = path.join(HOME, ".welcomed");
 
@@ -177,10 +190,9 @@ function makePrompter() {
   const askSecret = (q) =>
     new Promise((res) => {
       const orig = rl._writeToOutput.bind(rl);
-      process.stdout.write(q);
+      console.log(q);
       rl._writeToOutput = (s) => {
         if (s.includes("\n") || s.includes("\r")) orig(s);
-        else rl.output.write("*");
       };
       rl.question("", (answer) => {
         rl._writeToOutput = orig;
@@ -213,32 +225,52 @@ async function rpcCall(url, method, params = []) {
 
 const USDG_ADDR = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"; // 6 decimals
 
-/** Copy the live grant into the archive before anything destroys it. */
+/**
+ * Copy the live grant into the archive before anything destroys it.
+ *
+ * Returns { kind: "archived", account } | { kind: "nothing" } | { kind: "failed", why },
+ * the same outcomes as worker/src/grant.ts. `failed` used to be the same null
+ * as "nothing to keep", and `kill` deleted grant.json either way.
+ *
+ * ON DISK BEFORE IT SAYS `archived`: a synced temp file renamed into place,
+ * then the archive directory synced (and its parent, when it is new). A plain
+ * write is still in the page cache when grant.json is deleted a moment later,
+ * and a power loss can keep the delete and lose the copy.
+ */
 function archiveCurrentGrant() {
+  let raw;
   try {
-    const raw = readFileSync(GRANT, "utf8");
-    const g = JSON.parse(raw.replace(/^﻿/, ""));
-    if (!g?.smartAccount) return null;
-    mkdirSync(GRANTS_ARCHIVE, { recursive: true, mode: 0o700 });
-    // Archived grant holds a plaintext OWNER KEY — owner-only perms (0600).
-    writeSecret(path.join(GRANTS_ARCHIVE, `${g.smartAccount.toLowerCase()}.json`), raw);
-    return g.smartAccount;
+    raw = readFileSync(GRANT, "utf8");
+  } catch (e) {
+    return e?.code === "ENOENT" ? { kind: "nothing" } : { kind: "failed", why: `grant.json could not be read (${e?.code ?? "unknown error"})` };
+  }
+  let account;
+  try {
+    account = JSON.parse(raw.replace(/^﻿/, ""))?.smartAccount;
   } catch {
-    return null; // nothing to keep
+    return { kind: "nothing" };
+  }
+  if (account === undefined || account === null || account === "") return { kind: "nothing" };
+  // The only thing an archive file is named from — keeps `../x` out of the path.
+  if (typeof account !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(account)) {
+    return { kind: "failed", why: "its smartAccount is not an address, so no archive can be named for it" };
+  }
+  try {
+    if (mkdirSync(GRANTS_ARCHIVE, { recursive: true, mode: 0o700 }) !== undefined) fsyncDirSync(HOME);
+    // Archived grant holds a plaintext OWNER KEY — owner-only perms (0600).
+    writeFileAtomicSync(path.join(GRANTS_ARCHIVE, `${account.toLowerCase()}.json`), raw, 0o600, { durable: true });
+    return { kind: "archived", account };
+  } catch (e) {
+    return { kind: "failed", why: `the archive could not be written (${e?.code ?? "unknown error"})` };
   }
 }
 
-/** Archived wallets that still carry their owner key (i.e. recoverable). */
-async function archivedWallets() {
-  try {
-    const files = await readdir(GRANTS_ARCHIVE);
-    return files
-      .filter((f) => f.endsWith(".json"))
-      .map((f) => readJson(path.join(GRANTS_ARCHIVE, f)))
-      .filter((g) => g && g.smartAccount);
-  } catch {
-    return [];
-  }
+/** Recovery discovery includes both independent homes, even with paper disabled. */
+async function localRecoveryWallets() {
+  const { recoveryWallets } = await import("./recovery-wallets.mjs");
+  const result = await recoveryWallets(HOME);
+  for (const issue of result.unread) warn(`${issue.purpose} wallet file could not be read: ${issue.file}. It was not treated as empty.`);
+  return result;
 }
 
 const rpcFor = (s, chainId) =>
@@ -272,32 +304,21 @@ async function wallets() {
   ensureHome();
   const s = readJson(SETTINGS) ?? {};
 
-  const seen = new Set();
-  const list = [];
-  const current = readJson(GRANT);
-  if (current?.smartAccount) {
-    list.push({ g: current, active: true });
-    seen.add(current.smartAccount.toLowerCase());
-  }
-  for (const g of await archivedWallets()) {
-    if (!seen.has(g.smartAccount.toLowerCase())) {
-      list.push({ g, active: false });
-      seen.add(g.smartAccount.toLowerCase());
-    }
-  }
+  const found = await localRecoveryWallets();
+  const list = found.wallets;
 
   if (list.length === 0) {
-    warn("no wallets on this machine yet.");
+    warn(found.unread.length ? "no readable wallet records; unread files may still contain a recoverable wallet." : "no wallets on this machine yet.");
     console.log(`  create one at ${bold("http://localhost:3100/grant")}\n`);
     return;
   }
 
   console.log();
-  for (const { g, active } of list) {
+  for (const { g, active, purpose } of list) {
     const rpc = rpcFor(s, g.chainId);
     const [usdg, eth] = await Promise.all([usdgBalance(rpc, g.smartAccount), ethBalance(rpc, g.smartAccount)]);
     const key = g.demoOwnerPrivateKey ? green("🔑 owner key on disk") : red("⚠ no owner key — not recoverable here");
-    console.log(`  ${active ? green("● active ") : dim("○ archived")}  ${bold(g.smartAccount)} ${dim(`· chain ${g.chainId}`)}`);
+    console.log(`  ${active ? green("● active ") : dim("○ archived")}  ${bold(g.smartAccount)} ${dim(`· ${purpose} · chain ${g.chainId}`)}`);
     console.log(
       `     ${bold(usdg === null ? "?" : `${usdg.toFixed(2)} USDG`)} · ${eth === null ? "?" : `${eth.toFixed(5)} ETH`}  ${key}`,
     );
@@ -327,6 +348,9 @@ async function welcome() {
  * Marker lives in ~/.merrymen so a reinstall (fresh home) re-greets.
  */
 async function maybeFirstRun(cmd) {
+  // The paper command has machine-readable output and must not initialize
+  // unrelated EVM onboarding state just to inspect a mint or show help.
+  if (cmd === "solana-paper" || cmd === "solana-agent" || cmd === "solana-recover") return;
   if (existsSync(WELCOMED)) return;
   try {
     ensureHome();
@@ -355,9 +379,8 @@ async function onboard() {
       `  Blank answers keep what's saved. Ctrl+C to slip back into the forest anytime.\n`,
   );
 
-  const major = Number(process.versions.node.split(".")[0]);
-  if (major < 22) {
-    bad(`Node ${process.versions.node} — merrymen needs Node 22+ (node:sqlite). Install from nodejs.org and rerun.`);
+  if (!nodeVersionOk()) {
+    bad(`Node ${process.versions.node} — merrymen needs ${NODE_REQUIREMENT} (node:sqlite). Install from nodejs.org and rerun.`);
     process.exit(1);
   }
   if (!existsSync(path.join(ROOT, "node_modules"))) {
@@ -377,12 +400,53 @@ async function onboard() {
   const bundlerKey = (await p.askSecret(`  Pimlico API key${keep(current.bundlerApiKey || current.bundlerUrl)}: `)).trim();
   if (bundlerKey) current.bundlerApiKey = bundlerKey;
 
+  async function fetchModels(provId, apiKey, customUrl) {
+    const MODELS_BASE = {
+      merrymen: "", groq: "https://api.groq.com/openai/v1", openai: "https://api.openai.com/v1",
+      anthropic: "https://api.anthropic.com", google: "https://generativelanguage.googleapis.com/v1beta/openai",
+      xai: "https://api.x.ai/v1", deepseek: "https://api.deepseek.com", mistral: "https://api.mistral.ai/v1",
+      openrouter: "https://openrouter.ai/api/v1", together: "https://api.together.xyz/v1",
+      perplexity: "https://api.perplexity.ai", cerebras: "https://api.cerebras.ai/v1",
+      fireworks: "https://api.fireworks.ai/inference/v1", ollama: "http://localhost:11434/v1",
+    };
+    let url, headers = {};
+    if (provId === "anthropic") {
+      url = "https://api.anthropic.com/v1/models";
+      if (apiKey) { headers["x-api-key"] = apiKey; headers["anthropic-version"] = "2023-06-01"; }
+    } else if (provId === "google") {
+      url = "https://generativelanguage.googleapis.com/v1beta/models";
+      if (apiKey) headers["x-goog-api-key"] = apiKey;
+    } else if (provId === "custom") {
+      if (!customUrl) return [];
+      url = customUrl.replace(/\/+$/, "") + "/models";
+      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+    } else {
+      const b = MODELS_BASE[provId];
+      if (!b) return [];
+      url = b.replace(/\/+$/, "") + "/models";
+      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+    }
+    try {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return [];
+      const json = await res.json();
+      const raw = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
+      const models = [];
+      for (const entry of raw) {
+        const id = entry?.id || (entry?.name || "").replace(/^models\//, "");
+        if (id && /^[A-Za-z0-9._/:-]{1,128}$/.test(id)) models.push(id);
+      }
+      models.sort((a, b) => a.localeCompare(b));
+      return models;
+    } catch { return []; }
+  }
+
   console.log(bold(`\n  ${c.arrow} 2/4 · give it a brain`) + dim("  (optional — free to test)"));
   // Mirrors packages/core/src/llm-providers.ts. Kept inline because this CLI is
   // plain ESM and can't import the TS core. keyField routes the key to the field
   // the worker reads: groq/anthropic keep their classic fields, the rest use llmApiKey.
   const LLM_PROVIDERS = [
-    { id: "merrymen", label: "Merrymen AI", keyField: "llmApiKey", modelField: "llmProviderModel", def: "merrymen-fast", key: "ai.merrymen.dev/claim", holder: true, needsKey: true },
+    { id: "merrymen", label: "Merrymen AI", keyField: "llmApiKey", modelField: "llmProviderModel", def: "merrymen-fast", key: "merrymen-gateway-production.up.railway.app/claim", holder: true, needsKey: true },
     { id: "groq", label: "Groq", keyField: "groqApiKey", modelField: "groqModel", def: "llama-3.3-70b-versatile", key: "console.groq.com/keys", free: true, needsKey: true },
     { id: "openai", label: "OpenAI", keyField: "llmApiKey", modelField: "llmProviderModel", def: "gpt-4o-mini", key: "platform.openai.com/api-keys", needsKey: true },
     { id: "anthropic", label: "Anthropic (Claude)", keyField: "anthropicApiKey", modelField: "llmModel", def: "claude-opus-4-8", key: "console.anthropic.com/settings/keys", needsKey: true },
@@ -422,9 +486,31 @@ async function onboard() {
     const brainKey = (await p.askSecret(`  ${chosen.label} API key${keep(current[chosen.keyField])}: `)).trim();
     if (brainKey) current[chosen.keyField] = brainKey;
   }
-  const modelPrompt = current[chosen.modelField] || chosen.def || "provider default";
-  const brainModel = (await p.ask(`  model [${modelPrompt}]: `)).trim();
-  if (brainModel) current[chosen.modelField] = brainModel;
+  // ── auto-detect available models ──────────────────────────────
+  let brainModels = [];
+  if (chosen.id !== "merrymen") {
+    const ak = current[chosen.keyField]?.trim();
+    const cu = chosen.custom ? current.llmBaseUrl?.trim() : undefined;
+    process.stdout.write(dim("  fetching available models…"));
+    brainModels = await fetchModels(chosen.id, ak || "", cu);
+    process.stdout.write("\r\x1b[K");
+  }
+
+  if (brainModels.length > 0) {
+    console.log(dim("  Available models:"));
+    const curModel = current[chosen.modelField] || chosen.def;
+    brainModels.forEach((m, i) => {
+      const marker = m === curModel ? green(" ← current") : "";
+      console.log(`  ${i + 1}. ${m}${marker}`);
+    });
+    const pick = (await p.ask(`  pick 1-${brainModels.length} [blank keeps${curModel ? ` ${curModel}` : " default"}]: `)).trim();
+    const idx = Number(pick) - 1;
+    if (pick && Number.isInteger(idx) && brainModels[idx]) current[chosen.modelField] = brainModels[idx];
+  } else {
+    const modelPrompt = current[chosen.modelField] || chosen.def || "provider default";
+    const brainModel = (await p.ask(`  model [${modelPrompt}]: `)).trim();
+    if (brainModel) current[chosen.modelField] = brainModel;
+  }
 
   console.log(bold(`\n  ${c.arrow} 3/4 · pick your outlaw`) + dim("  (strategy)"));
   const custom = await listCustom();
@@ -504,6 +590,12 @@ function openBrowser(url) {
 async function start() {
   ensureHome();
   warnIfOldNode();
+  // Node's fatal exception printer bypasses a child's stream.write guard.
+  // Redact again at the parent pipe, including URLs split between chunks.
+  // Load TypeScript only for start; setup/help also work before dependencies
+  // are installed, and supported Node 22 versions do not all strip types.
+  const { tsImport } = await import("tsx/esm/api");
+  const { lineRedactor } = await tsImport("../worker/src/redact-stdio.ts", import.meta.url);
   const noOpen = process.argv.includes("--no-open");
   // Bind localhost-only by default: the dashboard has no login and holds your
   // trading controls, so it must not be reachable from the LAN. Opt into
@@ -553,15 +645,17 @@ async function start() {
     const startedAt = Date.now();
     const child = toolSpawn(spec.bin, spec.args, { cwd: spec.cwd });
     children.add(child);
-    const pipe = (stream, sink) =>
-      stream.on("data", (chunk) => {
-        const text = String(chunk);
-        if (spec.name === "tavern" && /Ready|started server|Local:/i.test(text)) openOnce();
-        text
-          .split(/\r?\n/)
-          .filter((l) => l.trim())
-          .forEach((l) => sink.write(`${dim(`[${spec.name}]`)} ${l}\n`));
-      });
+    const pipe = (stream, sink) => {
+      const lines = lineRedactor();
+      const emit = (batch) => {
+        for (const line of batch) {
+          if (spec.name === "tavern" && /Ready|started server|Local:/i.test(line)) openOnce();
+          if (line.trim()) sink.write(`${dim(`[${spec.name}]`)} ${line}\n`);
+        }
+      };
+      stream.on("data", (chunk) => emit(lines.push(chunk)));
+      stream.on("end", () => emit(lines.flush()));
+    };
     pipe(child.stdout, process.stdout);
     pipe(child.stderr, process.stderr);
     child.on("exit", (code) => {
@@ -617,7 +711,7 @@ async function doctor() {
 
   nodeVersionOk()
     ? ok(`node ${process.versions.node}`)
-    : bad(`node ${process.versions.node} — need ${NODE_MIN.join(".")}+ for node:sqlite (run: merrymen setup)`);
+    : bad(`node ${process.versions.node} — need ${NODE_REQUIREMENT} for node:sqlite (run: merrymen setup)`);
   const npmV = sh("npm", ["--version"]);
   npmV ? ok(`npm ${npmV}`) : warn("npm not found on PATH — reinstall Node (run: merrymen setup)");
   const binDir = npmGlobalBinDir();
@@ -632,7 +726,11 @@ async function doctor() {
   hasSigner
     ? ok("bundler key configured — can sign live trades")
     : paperOn
-      ? ok("no bundler key — running in 📜 paper mode (simulated fills at live prices)")
+      ? // NOT an ok(). Paper mode works, but "this agent can never trade live" is
+        // not a healthy state to report in green — that reassurance is how an
+        // install sat simulating for weeks while its ledger filled with cap
+        // rejections and nobody thought to look for a missing key.
+        warn("no bundler key — 📜 paper mode only, nothing reaches the chain (get a key: dashboard.pimlico.io)")
       : warn("no bundler key and paper trading off — the agent won't trade (get a key: dashboard.pimlico.io)");
   // The four things that silently mute the bot / idle the brain:
   const hasLlm = !!(
@@ -722,6 +820,18 @@ async function doctor() {
   } else {
     console.log(`  ${dim("telegram: not configured (optional — set it up in the dashboard)")}`);
   }
+
+  // auto-start. Installed and running are different facts, and reporting only
+  // the first is how an owner believes their agent survived a reboot when it
+  // didn't. Purely informational — doctor never changes anything.
+  const svc = serviceStatus();
+  if (!svc.installed) {
+    console.log(`  ${dim("auto-start: not installed — `merrymen service install` to start on login")}`);
+  } else if (svc.running) {
+    ok(`auto-start: installed and running (${svc.where})`);
+  } else {
+    warn(`auto-start: installed but not running right now — starts at your next login`);
+  }
   console.log();
 }
 
@@ -761,11 +871,73 @@ async function status() {
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(DB, { readOnly: true });
-    const t = db.prepare("SELECT COUNT(*) AS n, SUM(status='landed') AS landed FROM trades").get();
-    const eq = db.prepare("SELECT equity_usdg, datetime(at,'unixepoch') AS at FROM equity ORDER BY at DESC, id DESC LIMIT 1").get();
-    const events = db.prepare("SELECT level, message, datetime(created_at,'unixepoch') AS at FROM events ORDER BY created_at DESC, id DESC LIMIT 3").all();
+    // Scope to the signed grant's account. These reads were unfiltered, so
+    // after a re-grant they mixed the old agent's rows in with the new one's.
+    const acct = grant?.smartAccount ?? null;
+    const where = acct ? " WHERE agent_id = ?" : "";
+    const arg = acct ? [acct] : [];
+    // …and to the current RUN of it. Everything written before the accounting
+    // was fixed stays epoch 1: no flow records, fills booked off a slippage
+    // floor, and an equity curve that can hold a phantom crater from a failed
+    // balance read. The first arm after the fix opens epoch 2. Splicing the two
+    // draws a cliff that never happened, and every derived figure inherits it.
+    //
+    // A CLAUSE, not a constant, because this CLI routinely runs against a
+    // ledger an older worker wrote, where the column does not exist —
+    // referencing it would throw at prepare() and the outer catch would replace
+    // the entire readout with "no ledger yet". A pre-epoch ledger is all
+    // epoch 1 by definition, so leaving it unfiltered loses nothing.
+    let epochWhere = "";
+    let epochArg = [];
+    if (acct) {
+      try {
+        const row = db.prepare("SELECT epoch FROM agents WHERE smart_account = ?").get(acct);
+        epochWhere = " AND epoch = ?";
+        epochArg = [row?.epoch ?? 1];
+      } catch {
+        /* pre-epoch ledger — every row in it is epoch 1 */
+      }
+    }
+    const t = db.prepare(`SELECT COUNT(*) AS n, SUM(status='landed') AS landed FROM trades${where}${epochWhere}`).get(...arg, ...epochArg);
+    const eq = db.prepare(`SELECT equity_usdg, datetime(at,'unixepoch') AS at FROM equity${where}${epochWhere} ORDER BY at DESC, id DESC LIMIT 1`).get(...arg, ...epochArg);
+    // `flows` arrives with a worker migration, and this CLI routinely runs
+    // against a ledger the upgraded worker hasn't opened yet. Losing the whole
+    // status readout over a missing table would be a worse bug than the missing
+    // line — the outer catch prints "no ledger yet" and hides everything.
+    let flow = null;
+    try {
+      flow = db
+        .prepare(
+          // COUNT(*) is load-bearing. The SUM is wrapped in COALESCE, so this
+          // statement returns a row with net = 0 even when there is not a
+          // single flow record — which made an EMPTY flows table
+          // indistinguishable from a MISSING one, and the `if (flow)` guard
+          // below passed. On this very install that printed
+          // "p&l: +999.48 USDG (you put in 0.00)" for an agent with 0 landed
+          // trades out of 1,311: the entire figure was the owner's own
+          // bankroll, reported as profit. The comment below always had the
+          // right rule; it was the test for it that was wrong.
+          `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN direction='in' THEN amount_usdg ELSE -amount_usdg END),0) AS net FROM flows${where}${epochWhere}`,
+        )
+        .get(...arg, ...epochArg);
+    } catch {
+      /* pre-migration ledger */
+    }
+    const events = db.prepare(`SELECT level, message, datetime(created_at,'unixepoch') AS at FROM events${where} ORDER BY created_at DESC, id DESC LIMIT 3`).all(...arg);
     console.log(`  trades: ${t?.landed ?? 0} landed / ${t?.n ?? 0} attempts`);
-    if (eq) console.log(`  equity: ${Number(eq.equity_usdg).toFixed(2)} USDG ${dim(`(${eq.at} UTC)`)}`);
+    if (eq) {
+      console.log(`  equity: ${Number(eq.equity_usdg).toFixed(2)} USDG ${dim(`(${eq.at} UTC)`)}`);
+      // Equity is not performance. Say what was put in so the two are never
+      // read as the same number. Without a flow ledger there is no honest P&L
+      // to state, so say nothing rather than restate equity as profit.
+      if (flow && Number(flow.n ?? 0) > 0) {
+        const net = Number(flow.net ?? 0);
+        const pnl = Number(eq.equity_usdg) - net;
+        console.log(`  p&l:    ${pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toFixed(2)} USDG ${dim(`(you put in ${net.toFixed(2)})`)}`);
+      } else {
+        console.log(dim("  p&l:    no record of deposits yet — equity above is not profit"));
+      }
+    }
     if (events.length) {
       console.log(dim("  recent:"));
       for (const e of events) console.log(`    ${dim(e.at)} [${e.level}] ${e.message.slice(0, 100)}`);
@@ -773,6 +945,21 @@ async function status() {
     db.close();
   } catch {
     console.log(dim("  no ledger yet"));
+  }
+  const perps = (await localRecoveryWallets()).wallets.find(w => w.purpose === "perps" && w.active);
+  if (perps) {
+    console.log(`  Perps wallet: ${perps.g.smartAccount} ${dim(`chain ${perps.g.chainId} · paper book`)}`);
+    const perpsHeartbeat = readJson(path.join(perps.home, "heartbeat.json"));
+    console.log(`  Perps worker: ${perpsHeartbeat && now - perpsHeartbeat.at >= 0 && now - perpsHeartbeat.at < 90 ? "running" : "not reporting"}`);
+    let db;
+    try {
+      const { DatabaseSync } = await import("node:sqlite");
+      db = new DatabaseSync(path.join(perps.home, "merrymen.db"), { readOnly: true });
+      const row = db.prepare("SELECT COUNT(*) AS n FROM perp_fills WHERE agent_id = ? AND mode = ?").get(perps.g.smartAccount.toLowerCase(), "paper");
+      console.log(`  Perps recorded paper fills (all epochs): ${row.n}`);
+    } catch { console.log(dim("  Perps book could not be read; balances and positions are unknown")); }
+    finally { db?.close(); }
+    console.log(dim("  Recovery remains available: merrymen recover"));
   }
   console.log();
 }
@@ -843,8 +1030,69 @@ async function strategyCmd(sub, name) {
     console.log(`  edit it, then select "${name}" in /settings or: merrymen onboard`);
     return;
   }
-  bad("usage: merrymen strategy <list|new> [name]");
+  if (sub === "backtest") {
+    // anything after `strategy backtest <name>`, e.g. --file bars.json
+    const extraArgs = process.argv.slice(4);
+
+    // Resolve --file HERE, where we are still in the user's shell directory.
+    // The child is spawned with cwd: ROOT (it must be, to find tsx and the
+    // worker sources), so a relative path handed straight through would be
+    // opened relative to the installed package instead of the user's folder —
+    // `--file bars.json` looked for it inside node_modules/merrymen.
+    const fi = extraArgs.indexOf("--file");
+    if (fi >= 0 && extraArgs[fi + 1] && !extraArgs[fi + 1].startsWith("--")) {
+      extraArgs[fi + 1] = path.resolve(process.cwd(), extraArgs[fi + 1]);
+    }
+
+    const child = toolSpawn(
+      localBin("tsx"),
+      [path.join(ROOT, "worker", "src", "backtest-cli.ts"), name, ...extraArgs],
+      { cwd: ROOT, stdio: "inherit" },
+    );
+    child.on("exit", (code) => process.exit(code ?? 1));
+    return;
+  }
+  bad("usage: merrymen strategy <list|new|backtest> [name]");
   process.exit(1);
+}
+
+/**
+ * `merrymen preflight` — can this install actually make a REAL trade?
+ *
+ * Distinct from `doctor`, which asks whether the software is installed and
+ * configured. This asks whether the account can trade: balances, the grant's
+ * chain, what the signature can sell, and whether the trade size is above the
+ * point where gas stops dominating. It JUDGES — a testnet grant is a blocker,
+ * not a green line with an interesting number in it.
+ */
+function preflightCmd() {
+  const child = toolSpawn(localBin("tsx"), [path.join(ROOT, "worker", "src", "preflight-cli.ts")], {
+    cwd: ROOT,
+    stdio: "inherit",
+  });
+  child.on("exit", (code) => process.exit(code ?? 1));
+}
+
+// ──────────────────────────────────────────────────────────────── audit ──
+
+/**
+ * `merrymen export` writes the hash-chained journal to stdout; `merrymen verify`
+ * checks a file someone handed you. Verify reads ONLY that file — not
+ * ~/.merrymen, not settings — because a verifier that consults the operator's
+ * own machine is only checking the ledger against itself.
+ */
+function auditCmd(which, extraArgs) {
+  const args = [...extraArgs];
+  // Resolve a file path against the user's cwd, not the package root.
+  if (which === "verify" && args[0] && !args[0].startsWith("--")) {
+    args[0] = path.resolve(process.cwd(), args[0]);
+  }
+  const child = toolSpawn(
+    localBin("tsx"),
+    [path.join(ROOT, "worker", "src", "audit-cli.ts"), which, ...args],
+    { cwd: ROOT, stdio: "inherit" },
+  );
+  child.on("exit", (code) => process.exit(code ?? 1));
 }
 
 // ────────────────────────────────────────────────────────── selftest/kill ──
@@ -858,20 +1106,159 @@ function selftest() {
   child.on("exit", (code) => process.exit(code ?? 1));
 }
 
+/**
+ * IS THERE SOMETHING HERE A KILL MUST STOP? "absent" only when the file is not
+ * there (ENOENT). Anything else, EACCES on a home another user owns among them,
+ * is "unknown": a grant or strategy that may still be live, which the kill must
+ * try and fail at rather than call done. existsSync answers false to both.
+ */
+function killTarget(file) {
+  try {
+    statSync(file);
+    return "present";
+  } catch (e) {
+    return e?.code === "ENOENT" ? "absent" : "unknown";
+  }
+}
+
+/**
+ * The kill's Solana half: every local Solana strategy off (worker/src/solana-kill-cli.ts,
+ * stopLocalSolanaForKill), before the grant is touched, as the dashboard's and Telegram's
+ * self-hosted kills do. Nothing to run without a Solana accounts database. False, with the
+ * exit code set, when it could not be stopped: the kill is incomplete, never said done.
+ */
+function stopLocalSolana() {
+  if (!process.env.DATABASE_URL && killTarget(path.join(HOME, "solana-accounts.sqlite")) === "absent") return true;
+  const child = spawnSync(process.execPath, ["--import", "tsx", path.join(ROOT, "worker", "src", "solana-kill-cli.ts")], {
+    cwd: ROOT, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (child.status === 0) {
+    if (child.stdout.trim() === "stopped") ok("Solana strategy stopped");
+    return true;
+  }
+  bad("Kill incomplete: your Solana strategy could not be stopped and may still trade. Rerun: merrymen kill");
+  process.exitCode = 1;
+  return false;
+}
+
+/**
+ * The kill's Perps half: the local Perps wallet's grant archived and revoked and
+ * its paper strategy turned off (worker/src/perps-kill-cli.ts, stopLocalPerpsWallet),
+ * before the Spot grant is touched, as the dashboard's and Telegram's self-hosted
+ * kills do. Even an unconfigured wallet needs a fresh off revision so an old
+ * enable request cannot undo this kill. Null when it is done; otherwise what is left, with the exit code set: the kill is
+ * incomplete, never said done.
+ */
+function stopLocalPerps() {
+  const child = spawnSync(process.execPath, ["--import", "tsx", path.join(ROOT, "worker", "src", "perps-kill-cli.ts")], {
+    cwd: ROOT, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (child.status === 0) {
+    const done = child.stdout.trim().split(/\s+/);
+    if (done[0] === "stopped") {
+      if (done.includes("grant")) ok("Perps wallet's grant revoked");
+      if (done.includes("paper")) ok("Perps wallet's practice perpetuals switched off — its paper positions stay as they are, untraded");
+    }
+    return null;
+  }
+  // stderr is a diagnostic stream: Node warnings can follow the helper's
+  // answer, and an uncaught runtime failure may contain private data. Only
+  // the helper's complete, redacted response can supply an owner-facing reason.
+  let why = "";
+  let failureStatus = null;
+  try {
+    const result = JSON.parse(child.stdout);
+    if (result?.v === 1 && result.kind === "perps-kill-error" &&
+        (result.status === 1 || result.status === 2) && result.status === child.status &&
+        typeof result.why === "string" && result.why.length <= 8192) {
+      why = result.why;
+      failureStatus = result.status;
+    }
+  } catch { /* No valid answer: report the incomplete kill without guessing why. */ }
+  process.exitCode = 1;
+  // An exit code alone does not prove that the grant was dealt with: the
+  // runtime can fail before the helper has produced an answer at all.
+  if (failureStatus === 2) {
+    bad(`Kill incomplete: your Perps wallet's practice perpetuals could not be switched off.${why ? ` ${why}` : ""} Rerun: merrymen kill`);
+    return "the Perps wallet's practice perpetuals were not switched off";
+  }
+  bad(`Kill incomplete: your Perps wallet's grant could not be revoked and it may still sign.${why ? ` ${why}` : ""} Rerun: merrymen kill`);
+  return "the Perps wallet's grant was not revoked";
+}
+
 async function kill() {
-  if (!existsSync(GRANT)) {
+  // Not there, or cannot tell (killTarget): a grant this cannot see may still sign,
+  // so only a missing file counts as no grant.
+  const perpsTarget = killTarget(PERPS_GRANT);
+  if (killTarget(GRANT) === "absent") {
+    // No Spot grant: the other halves still run. Asked first only when a Perps grant would go.
+    if (perpsTarget !== "absent") {
+      const p = makePrompter();
+      const answer = (await p.ask(`  ${red("CALL THE BAND HOME")} — revoke your Perps wallet's grant? [y/N]: `)).trim().toLowerCase();
+      p.close();
+      if (answer !== "y" && answer !== "yes") {
+        console.log(dim("  stayed the hand — nothing touched"));
+        return;
+      }
+      stopLocalSolana();
+      stopLocalPerps();
+      return;
+    }
     warn("no grant to call in — the band's already home");
+    stopLocalSolana();
+    // A Perps home with no grant can still have its paper strategy on (a kill
+    // that revoked the grant and could not switch it off): this finishes it.
+    stopLocalPerps();
     return;
   }
   const p = makePrompter();
-  const answer = (await p.ask(`  ${red("CALL THE BAND HOME")} — destroy the grant? The worker halts on its next tick. [y/N]: `)).trim().toLowerCase();
+  const both = perpsTarget !== "absent";
+  const answer = (await p.ask(`  ${red("CALL THE BAND HOME")} — destroy the grant${both ? "s of both wallets (Spot and Perps)" : ""}? The worker halts on its next tick. [y/N]: `)).trim().toLowerCase();
   p.close();
   if (answer === "y" || answer === "yes") {
+    // Kept to the end: a Solana stop or a Perps revocation that failed makes the whole
+    // kill incomplete, even once the Robinhood grant is gone, so the owner knows to rerun it.
+    const solanaStopped = stopLocalSolana();
+    const perpsLeft = stopLocalPerps();
     // Keep the wallet + its owner key before the grant goes — killing the session
     // key must never mean losing access to funds still sitting in the account.
-    const archived = archiveCurrentGrant();
+    const archive = archiveCurrentGrant();
+    // AND NOT WITHOUT A COPY: deleting grant.json now would lose the owner key
+    // for good. Stop the trading instead (the pause marker the worker honours
+    // every tick) and keep the grant — the same rule as the Telegram /kill and
+    // the dashboard's kill switch.
+    if (archive.kind === "failed") {
+      // pauseForKeptGrant (worker/src/home.ts), which this CLI cannot import:
+      // an existing pause is left as it is, and a new one says a kill set it.
+      let paused = existsSync(PAUSED);
+      if (!paused) {
+        try {
+          writeFileSync(PAUSED, KILL_PAUSE_NOTE, "utf8");
+          paused = true;
+        } catch {
+          paused = existsSync(PAUSED);
+        }
+      }
+      bad(`grant NOT destroyed — ${archive.why}, and deleting it without a copy would lose your owner key for good.`);
+      console.log(
+        paused
+          ? dim("  Trading is paused instead. Fix ~/.merrymen/grants/ (disk space, permissions), then rerun: merrymen kill")
+          : dim("  Trading could not be paused either — stop the worker. Fix ~/.merrymen/grants/, then rerun: merrymen kill"),
+      );
+      process.exitCode = 1;
+      return;
+    }
     rmSync(GRANT, { force: true });
-    ok("grant destroyed — the band stands down on the next tick (on-chain expiry is the backstop)");
+    // liftKillPause: a pause an earlier, refused kill left has done its job.
+    // Only that one — a pause the owner asked for stays.
+    try {
+      if (readFileSync(PAUSED, "utf8") === KILL_PAUSE_NOTE) rmSync(PAUSED, { force: true });
+    } catch {
+      /* no marker */
+    }
+    const archived = archive.kind === "archived" ? archive.account : null;
+    if (solanaStopped && perpsLeft === null) ok("grant destroyed — the band stands down on the next tick (on-chain expiry is the backstop)");
+    else bad(`grant destroyed and the Robinhood band stands down, but the kill is incomplete: ${[solanaStopped ? null : "the Solana strategy was not stopped", perpsLeft].filter(Boolean).join(" and ")}. Rerun: merrymen kill`);
     if (archived) {
       console.log(
         `  ${dim("wallet archived — funds stay reachable:")} ${bold("merrymen wallets")} ${dim("·")} ${bold("merrymen recover")}`,
@@ -890,12 +1277,13 @@ async function kill() {
  * logged — so it can't leak into `ps` or shell history. Human progress streams
  * from the child's stderr; the one machine result line comes back on stdout.
  */
-function runRecoverChild(mode, { ownerKey, to, chainId, expect }) {
+function runRecoverChild(mode, { ownerKey, to, chainId, expect, purpose }) {
   return new Promise((resolve) => {
     const env = {
       ...process.env,
       MERRYMEN_RECOVER_OWNER_KEY: ownerKey,
       MERRYMEN_RECOVER_EXPECT: expect || "",
+      MERRYMEN_RECOVER_PURPOSE: purpose ?? "spot",
     };
     const child = toolSpawn(localBin("tsx"), [RECOVER_CLI, mode, to, String(chainId)], { cwd: ROOT, env });
     let out = "";
@@ -934,48 +1322,38 @@ async function recover() {
       `  ${dim("shows a different, empty address if you import it. This sweeps the real balance out.")}\n`,
   );
 
-  const grant = readJson(GRANT);
   const p = makePrompter();
 
   let ownerKey;
   let chainId;
   let expect;
+  let purpose = "spot";
 
   // Every wallet on this machine whose owner key we hold: the active grant PLUS
   // every archived one (replaced/killed wallets are kept with their key). A picker
   // across ALL of them lets you recover a wallet that isn't the currently-armed
   // one — e.g. an old funded wallet you switched away from.
-  const candidates = [];
-  if (grant && /^0x[0-9a-fA-F]{64}$/.test(grant.demoOwnerPrivateKey ?? "")) {
-    candidates.push({ key: grant.demoOwnerPrivateKey, account: grant.smartAccount, chainId: grant.chainId || 4663, active: true });
-  }
-  for (const g of await archivedWallets()) {
-    if (
-      /^0x[0-9a-fA-F]{64}$/.test(g.demoOwnerPrivateKey ?? "") &&
-      !candidates.some((c) => c.account?.toLowerCase() === g.smartAccount.toLowerCase())
-    ) {
-      candidates.push({ key: g.demoOwnerPrivateKey, account: g.smartAccount, chainId: g.chainId || 4663, active: false });
-    }
-  }
+  const candidates = (await localRecoveryWallets()).wallets.filter(({ g }) => /^0x[0-9a-fA-F]{64}$/.test(g.demoOwnerPrivateKey ?? "")).map(({ g, active, purpose }) =>
+    ({ key: g.demoOwnerPrivateKey, account: g.smartAccount, chainId: g.chainId, active, purpose }));
 
   if (candidates.length === 1) {
-    ({ key: ownerKey, account: expect, chainId } = candidates[0]);
+    ({ key: ownerKey, account: expect, chainId, purpose } = candidates[0]);
     ok(`recovering ${expect.slice(0, 10)}… on chain ${chainId} ${dim("(owner key read from disk)")}`);
   } else if (candidates.length > 1) {
     console.log(`  ${green("✓")} ${candidates.length} wallets on this machine ${dim("(owner key on disk)")}:`);
     candidates.forEach((c, i) =>
-      console.log(`    ${i + 1}. ${bold(c.account)} ${dim(`· chain ${c.chainId} · ${c.active ? "active" : "archived"}`)}`),
+      console.log(`    ${i + 1}. ${bold(c.account)} ${dim(`· ${c.purpose} · chain ${c.chainId} · ${c.active ? "active" : "archived"}`)}`),
     );
     const pick = (await p.ask(`  which to recover? 1-${candidates.length}, or Enter to paste a different key: `)).trim();
     const idx = Number(pick) - 1;
     if (pick && Number.isInteger(idx) && candidates[idx]) {
-      ({ key: ownerKey, account: expect, chainId } = candidates[idx]);
+      ({ key: ownerKey, account: expect, chainId, purpose } = candidates[idx]);
       ok(`using ${expect.slice(0, 10)}… ${dim("(owner key read from disk — never typed)")}`);
     }
   }
 
   if (!ownerKey) {
-    warn(candidates.length ? "paste a different owner key to recover another wallet." : "no stored wallet — paste the owner key you backed up.");
+    warn(candidates.length ? "paste a different owner key to recover another wallet." : "no recoverable owner key could be read — paste the owner key you backed up.");
     console.log(dim("  (input hidden)"));
     ownerKey = (await p.askSecret("  owner private key (0x…): ")).trim();
     if (!/^0x[0-9a-fA-F]{64}$/.test(ownerKey)) {
@@ -986,6 +1364,9 @@ async function recover() {
     const chainAns = (await p.ask("  chain — [1] mainnet 4663 (real funds)  ·  [2] testnet 46630  [1]: ")).trim();
     chainId = chainAns === "2" ? 46630 : 4663;
     expect = "";
+    const purposeAnswer = (await p.ask("  wallet — [1] Spot  ·  [2] Perps  [1]: ")).trim();
+    if (purposeAnswer && purposeAnswer !== "1" && purposeAnswer !== "2") { p.close(); bad("unknown wallet; nothing was signed."); return; }
+    purpose = purposeAnswer === "2" ? "perps" : "spot";
   }
 
   const s = readJson(SETTINGS) ?? {};
@@ -1013,26 +1394,122 @@ async function recover() {
   }
 
   console.log(dim("\n  reading what the account holds…\n"));
-  const plan = await runRecoverChild("plan", { ownerKey, to, chainId, expect });
+  const plan = await runRecoverChild("plan", { ownerKey, to, chainId, expect, purpose });
   if (!plan.result || plan.result.ok !== true) {
     p.close();
     bad(`couldn't read the account${plan.result?.error ? ` — ${plan.result.error}` : ""}.`);
     return;
   }
   const balances = plan.result.balances ?? [];
-  if (balances.length === 0) {
+  // Native ETH counts as something to recover. It did not used to: an account
+  // funded with ETH and no tokens — exactly what the fund instructions ask for —
+  // was told it held nothing while its whole balance sat there.
+  const heldWei = BigInt(plan.result.gasWei ?? "0");
+  const heldEth = Number(heldWei) / 1e18;
+  // MONEY THE ACCOUNT DOES NOT HOLD, and which this prompt used to omit.
+  //
+  // A class position lives in a separate PonsClassVault contract, so it appears
+  // in no `balances` entry. The engine has always swept it — recover.ts:591-638
+  // encodes `vault.sweep(token)` — and recover-cli puts the holdings on the wire
+  // at :112-116. This file simply never read them.
+  //
+  // Measured 2026-09-12 on Shogun: the owner would have been asked to type
+  // `sweep` against the words "20.000000 USDG" while the operation also moved
+  // 1,063,408.141815 DOGGOS out of the vault. The engine was right; the
+  // disclosure was not, and a confirmation that understates what it moves is
+  // not a confirmation.
+  // EVERY VAULT, not the primary one. After v2 an account has two, and this
+  // early return is the line that used to say "nothing to recover" over a full
+  // vault — printing it over a full SECOND vault would be the same defect with
+  // a different cause. `classVaults` is absent from an older worker's output,
+  // so the singular fields are the fallback rather than the source.
+  const classVaults =
+    plan.result.classVaults ??
+    (plan.result.classVault
+      ? [
+          {
+            vault: plan.result.classVault,
+            version: null,
+            note: plan.result.classNote ?? null,
+            holdings: plan.result.classHoldings ?? [],
+          },
+        ]
+      : []);
+  const classHoldings = classVaults.flatMap((v) => v.holdings ?? []);
+  // A BALANCE WE COULD NOT READ IS NOT A ZERO, and this is the one place that
+  // forgot. The child already refuses to say "empty" when anything was
+  // unreadable — recover-cli writes "that is NOT a zero balance. Check the RPC
+  // and rerun" to stderr and puts the list on the wire — and then this printed
+  // "holds no ETH, USDG or tokens" over the top of it on stdout. Two answers to
+  // the same question, and the confident one was wrong.
+  //
+  // It matters most on the path where being wrong costs the most: an owner told
+  // their account is empty stops looking for the money.
+  const unreadable = plan.result.unreadable ?? [];
+  // `classHoldings` counts here too, for the same reason ETH does: an account
+  // whose whole book is class tokens was told it held nothing and returned
+  // BEFORE the sweep prompt, so recovery was unreachable for exactly the
+  // positions the vault exists to hold. recover.ts:526 already tests all three;
+  // this line was the one that did not.
+  if (balances.length === 0 && heldWei === 0n && classHoldings.length === 0) {
     p.close();
-    warn(`nothing to recover — ${plan.result.smartAccount} holds no USDG or tokens.`);
+    if (unreadable.length) {
+      warn(`could not read ${unreadable.join(", ")} for ${plan.result.smartAccount}.`);
+      console.log(dim("  That is NOT a zero balance — nothing was swept and nothing is confirmed empty."));
+      console.log(dim("  Check the RPC and run this again."));
+      return;
+    }
+    warn(`nothing to recover — ${plan.result.smartAccount} holds no ETH, USDG or tokens.`);
     console.log(dim("  If you expected funds here, check you're using the right owner key and chain."));
     return;
   }
+  // Something IS movable, but the picture is still incomplete — say so before
+  // the owner reads the sweep list as the whole account.
+  if (unreadable.length) {
+    warn(`heads up: ${unreadable.join(", ")} could not be read, so there may be more here than this shows.`);
+  }
 
-  const list = balances.map((b) => `${b.amount} ${b.symbol}`).join(", ");
+  // ── THE DISCLOSURE, BY CUSTODY ──────────────────────────────────────────
+  //
+  // Grouped by WHERE the money sits rather than flattened into one sentence,
+  // because the two custodies behave differently: the vault is emptied by a
+  // first operation and the account by a second, and an owner reading a single
+  // comma-separated list cannot see that a whole contract is being drained.
+  const accountParts = balances.map((b) => `${b.amount} ${b.symbol}`);
+  if (heldWei > 0n) accountParts.push(`${heldEth.toFixed(6)} ETH ${dim("(minus gas)")}`);
+  const classParts = classHoldings.map((h) => `${h.amount} ${h.symbol}`);
+  // Kept for the success line, and now it names everything that moved.
+  const list = [...classParts, ...accountParts].join(", ");
   console.log();
-  warn(`about to sweep ${bold(list)}`);
-  console.log(`  from ${dim(plan.result.smartAccount)}`);
-  console.log(`  to   ${bold(to)}`);
-  console.log(dim("  real and irreversible. the account keeps its dust ETH — it pays this op's gas.\n"));
+  warn("about to sweep — read this before confirming:");
+  // ONE BLOCK PER VAULT, labelled by version. Both are "this account's class
+  // vault" and only one is the current one, so an owner needs to be able to tell
+  // which address a given balance is sitting at — the confirmation naming a
+  // strict subset of what the operation moves has shipped here once already.
+  for (const v of classVaults) {
+    const parts = (v.holdings ?? []).map((h) => `${h.amount} ${h.symbol}`);
+    if (parts.length === 0) continue;
+    console.log();
+    const label = v.version === null ? "CLASS VAULT" : `CLASS VAULT v${v.version}`;
+    console.log(`  ${bold(label)}${v.vault ? ` ${dim(v.vault)}` : ""}`);
+    for (const line of parts) console.log(`  ${bold(line)}`);
+  }
+  if (accountParts.length) {
+    console.log();
+    console.log(`  ${bold("SMART ACCOUNT")} ${dim(plan.result.smartAccount)}`);
+    for (const line of accountParts) console.log(`  ${bold(line)}`);
+  }
+  console.log();
+  console.log(`  ${bold("DESTINATION")}`);
+  console.log(`  ${bold(to)}`);
+  console.log();
+  if (plan.result.classNote) console.log(dim(`  note: ${plan.result.classNote}`));
+  if (classParts.length) {
+    console.log(
+      dim("  the vault is emptied into the account first, then everything moves in a second operation."),
+    );
+  }
+  console.log(dim("  real and irreversible. a little ETH stays behind to pay for this operation.\n"));
   const confirm = (await p.ask(`  type ${bold("sweep")} to confirm: `)).trim().toLowerCase();
   p.close();
   if (confirm !== "sweep") {
@@ -1041,7 +1518,7 @@ async function recover() {
   }
 
   console.log(dim("\n  signing the recovery op with your owner key…\n"));
-  const done = await runRecoverChild("sweep", { ownerKey, to, chainId, expect });
+  const done = await runRecoverChild("sweep", { ownerKey, to, chainId, expect, purpose });
   if (done.result?.ok && done.result.txHash) {
     const base = EXPLORER[chainId] ?? EXPLORER[4663];
     console.log(`\n  ${green("✓")} ${bold("recovered.")} ${list} → ${to}`);
@@ -1056,11 +1533,12 @@ async function recover() {
 
 // ──────────────────────────────────────────────────────── environment setup ──
 
-const NODE_MIN = [22, 12]; // node:sqlite + the modern APIs the worker leans on
+const NODE_REQUIREMENT = "Node 22.13+ on 22.x, or Node 23.4+";
 
 function nodeVersionOk(v = process.versions.node) {
   const [maj, min] = v.split(".").map(Number);
-  return maj > NODE_MIN[0] || (maj === NODE_MIN[0] && min >= NODE_MIN[1]);
+  // SQLite was unflagged separately on both release lines.
+  return maj > 23 || (maj === 23 && min >= 4) || (maj === 22 && min >= 13);
 }
 
 /** Run a command, capture trimmed stdout, never throw. null on any failure. */
@@ -1119,9 +1597,9 @@ async function setup() {
 
   const v = process.versions.node;
   if (nodeVersionOk(v)) {
-    ok(`node ${v} ${dim(`(need ${NODE_MIN.join(".")}+)`)}`);
+    ok(`node ${v} ${dim(`(need ${NODE_REQUIREMENT})`)}`);
   } else {
-    bad(`node ${v} is too old — merrymen needs ${NODE_MIN.join(".")}+ (node:sqlite)`);
+    bad(`node ${v} is unsupported — merrymen needs ${NODE_REQUIREMENT} (node:sqlite)`);
     console.log(`      ${bold("install a newer Node:")} ${dim(nodeInstallHint())}`);
   }
 
@@ -1156,7 +1634,7 @@ async function setup() {
 function warnIfOldNode() {
   if (!nodeVersionOk()) {
     warn(
-      `node ${process.versions.node} is below ${NODE_MIN.join(".")} — the worker needs node:sqlite. Run ${bold("merrymen setup")} for the fix.`,
+      `node ${process.versions.node} is unsupported — the worker needs ${NODE_REQUIREMENT}. Run ${bold("merrymen setup")} for the fix.`,
     );
   }
 }
@@ -1195,6 +1673,58 @@ async function update() {
   }
 }
 
+/**
+ * merrymen service install|uninstall|status — survive a logout and a reboot.
+ *
+ * The honest framing is repeated in the output rather than buried in docs: this
+ * keeps the agent alive across logout, sleep and reboot. It cannot make it run
+ * while the machine is OFF. The only real answer to that is a computer that
+ * stays on — the owner's own always-on box, not us holding their keys.
+ */
+async function serviceCmd(sub) {
+  await banner("service — keep the band riding");
+  if (sub === "install") {
+    const r = installService();
+    if (!r.ok) {
+      console.log(`  ${c.red("x")} couldn't install: ${r.detail}`);
+      console.log(dim("    nothing was changed on your machine."));
+      return;
+    }
+    console.log(`  ${c.green("+")} installed — ${r.detail}`);
+    console.log(`
+  Your merryman now starts when you log in, and comes back after a reboot.
+
+  ${bold("What this does NOT do:")} it can't run while the computer is off.
+  Nothing survives that except a machine that stays on — your own always-on
+  box if you want one. We're not going to hold your keys to do it for you.
+
+  ${dim("undo any time:")} merrymen service uninstall`);
+    return;
+  }
+  if (sub === "uninstall") {
+    const r = uninstallService();
+    console.log(r.ok ? `  ${c.green("+")} ${r.detail}` : `  ${c.gold("-")} ${r.detail}`);
+    console.log(dim("    keys, settings and history untouched — only the auto-start was removed."));
+    return;
+  }
+  const st = serviceStatus();
+  if (!st.installed) {
+    console.log(`  ${c.gold("-")} auto-start is not installed`);
+    console.log(dim("    merrymen service install   — start on login, survive reboots"));
+    return;
+  }
+  console.log(`  ${c.green("+")} installed — ${st.where}`);
+  // Installed and running are different questions. Conflating them is how an
+  // owner believes their agent is trading when it crashed hours ago.
+  console.log(
+    st.running
+      ? `  ${c.green("+")} running right now`
+      : `  ${c.gold("-")} installed but NOT running — it'll start at your next login`,
+  );
+  const tail = serviceLogTail();
+  if (tail) console.log(`\n${dim("recent service log:")}\n${dim(tail)}`);
+}
+
 // ────────────────────────────────────────────────────────────────── main ──
 
 const [, , cmd, ...rest] = process.argv;
@@ -1223,6 +1753,83 @@ switch (cmd) {
     break;
   case "selftest":
     selftest();
+    break;
+  case "preflight":
+    preflightCmd();
+    break;
+  case "solana-paper":
+  case "solana-agent":
+  case "solana-recover": {
+    // Use the Node executable directly: Windows .cmd wrappers need a shell,
+    // which must never interpolate owner-supplied command arguments.
+    // solana-recover reads the owner's key from a file or the inherited stdin,
+    // never from these arguments.
+    const entry = { "solana-agent": "solana-agent-cli.ts", "solana-paper": "solana-paper-cli.ts", "solana-recover": "solana-recover-cli.ts" }[cmd];
+    const agent = cmd === "solana-agent";
+    const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "worker", "src", entry), ...rest], {
+      cwd: ROOT,
+      // The worker's IPC channel closes when this process dies for any reason,
+      // SIGKILL and the OOM killer included, so the worker never trades as an orphan.
+      // The variable names this process as the worker's parent: a worker that
+      // starts with another parent (re-parented) or a closed channel knows this
+      // command is gone and never opens storage (SOLANA_WORKER_IPC_ENV).
+      stdio: agent ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
+      ...(agent ? { env: { ...process.env, MERRYMEN_SOLANA_WORKER_IPC: String(process.pid) } } : {}),
+      shell: false,
+    });
+    const running = () => child.exitCode === null && child.signalCode === null;
+    // A pid-based stop (kill, a supervisor, nohup) reaches only this process,
+    // and exit happens only from the child's exit. Windows has no POSIX
+    // signals: its console delivers Ctrl+C to the child directly, while
+    // child.kill there would terminate the child abruptly instead.
+    if (process.platform !== "win32") {
+      // Signals closer together than this are one press delivered twice: the
+      // terminal's copy and a launcher's (npx, npm run) forwarded copy, which
+      // can arrive late under heavy load. Matches SOLANA_WORKER_REPEAT_MS in
+      // worker/src/solana-agent-cli.ts (cli/solana-agent-signals.test.mjs checks).
+      const REPEAT_MS = 1_500;
+      // Press times on the monotonic clock: a wall clock stepped back (NTP)
+      // would otherwise keep every later press inside the window.
+      let presses = 0, lastPressAt = 0;
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+        process.on(signal, () => {
+          if (!running()) return;
+          if (!agent) { child.kill(signal); return; }
+          const at = performance.now();
+          if (presses > 0 && at - lastPressAt < REPEAT_MS) return;
+          presses++; lastPressAt = at;
+          // One message per press this command received, instead of a second
+          // signal: a terminal Ctrl+C already reached the worker itself, so a
+          // forwarded copy would look like a second press. The second press
+          // forces the stop; a worker too wedged to act on it is killed.
+          const force = presses >= 2, connected = child.connected;
+          if (connected) {
+            try { child.send({ type: "merrymen-solana-worker-stop", force, signal }, () => {}); } catch { /* exiting */ }
+          } else {
+            // The worker closes the channel only once its run has finished, so
+            // nothing is in flight: it exits at once with its own exit code.
+            child.kill(signal);
+          }
+          if (force) {
+            if (connected) bad("Forcing the Solana worker to stop.");
+            setTimeout(() => { if (running()) child.kill("SIGKILL"); }, 3_000).unref();
+          }
+        });
+      }
+    }
+    child.on("error", () => {
+      bad("Could not start the Solana command. Check the local runtime installation.");
+      process.exitCode = 1;
+    });
+    child.on("exit", (code, signal) => process.exit(code ?? 128 + (os.constants.signals[signal] ?? 0)));
+    break;
+  }
+  case "export":
+  case "verify":
+    auditCmd(cmd, rest);
+    break;
+  case "service":
+    await serviceCmd(rest[0]);
     break;
   case "kill":
     await kill();
@@ -1255,6 +1862,13 @@ switch (cmd) {
   ${bold("merrymen strategy new")}   forge your own outlaw in ~/.merrymen/strategies
   ${bold("merrymen strategy list")}  the roster — builtins + your strategies
   ${bold("merrymen selftest")}       fire one arrow through the whole pipeline
+  ${bold("merrymen preflight")}      can it actually trade? balances, chain, caps, sizing
+  ${bold("merrymen solana-paper")}   local Solana paper book and quotes (--help)
+  ${bold("merrymen solana-agent")}   run explicitly enabled Solana strategies; Ctrl+C twice forces a stop (--help)
+  ${bold("merrymen solana-recover")} withdraw your Solana vault with your own key (--help)
+  ${bold("merrymen export")}         write the hash-chained audit journal (stdout)
+  ${bold("merrymen verify")}         check an export — reads only the file you hand it
+  ${bold("merrymen service")}        start on login, survive reboots (install/uninstall/status)
   ${bold("merrymen kill")}           call the band home (kill switch)
   ${bold("merrymen wallets")}        every wallet on this machine + what it holds
   ${bold("merrymen recover")}        sweep your account's funds to a wallet you control

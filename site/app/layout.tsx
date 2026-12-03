@@ -1,19 +1,25 @@
 import type { Metadata } from "next";
-import { Hanken_Grotesk, JetBrains_Mono } from "next/font/google";
+import { Cormorant_Garamond, DM_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import "./brand.css";
 import { Nav } from "@/components/Nav";
 import { Footer } from "@/components/Footer";
 import { ScrollFx } from "@/components/ScrollFx";
 
-// A refined, warm humanist grotesque — the closest open-source match to the
-// polished agency-grade grotesques these sites use. One family, many weights.
-const hanken = Hanken_Grotesk({
+// Match the hosted application’s primary typeface.
+const sans = DM_Sans({
   subsets: ["latin"],
   variable: "--font-sans",
   weight: ["400", "500", "600", "700", "800"],
   display: "swap",
 });
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono-jb", display: "swap" });
+const serif = Cormorant_Garamond({
+  subsets: ["latin"],
+  variable: "--font-serif",
+  weight: ["400", "500", "600"],
+  display: "swap",
+});
 
 const url = "https://merrymen.dev";
 
@@ -24,12 +30,17 @@ export const metadata: Metadata = {
     template: "%s — merrymen",
   },
   description:
-    "Self-hosted trading agents for Robinhood Chain that you never have to trust: keys stay on your machine, every cap is enforced by the account contract on-chain. Name your agent, chat with it and steer it from Telegram.",
-  keywords: ["merrymen", "Robinhood Chain", "trading agent", "self-hosted", "non-custodial", "self-custody", "Telegram bot", "crypto", "autonomous agent"],
+    "Trading agents you never have to trust — self-hosted or hosted. On-chain trading is non-custodial: your owner key never leaves you, every cap enforced by the account contract itself. Name your agent, chat with it and steer it from Telegram, or connect it to Claude and other AI assistants through the Merrymen MCP server.",
+  // "non-custodial" is scoped to on-chain trading everywhere it appears —
+  // deliberately, per the venue split in spikes/robinhood-mcp/DESIGN.md §9: a
+  // future brokerage rail is custodial by construction (the broker holds the
+  // account; merrymen holds a revocable trading token), and a product-wide
+  // absolute here would become false the day it ships.
+  keywords: ["merrymen", "Robinhood Chain", "trading agent", "self-hosted", "non-custodial on-chain trading", "session keys", "Telegram bot", "crypto", "autonomous agent", "MCP", "MCP server", "Claude", "Claude connector"],
   openGraph: {
     title: "merrymen — trading agents you never have to trust",
     description:
-      "Self-hosted, non-custodial trading agents inside caps the chain itself enforces. Verify the wall on-chain; steer the band from Telegram.",
+      "Trading agents inside hard caps — on-chain, the chain itself enforces them, non-custodially. Self-host it or run it hosted; your owner key never leaves you. Verify the wall in the explorer; steer the band from Telegram.",
     url,
     siteName: "merrymen",
     type: "website",
@@ -41,7 +52,7 @@ export const metadata: Metadata = {
     site: "@MerrymenAI",
     creator: "@MerrymenAI",
   },
-  icons: { icon: "/favicon.svg" },
+  icons: { icon: "/favicon.svg?v=2" },
   // Site-verification tokens (public by design — they prove ownership of the
   // domain to third-party platforms). Rendered as <meta name=… content=… />.
   other: {
@@ -51,23 +62,19 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${hanken.variable} ${mono.variable}`}>
-      <body>
-        {/* Arm the reveal layer before first paint so content never flashes in
-            un-animated; a delayed backstop un-hides everything if JS stalled. */}
+    <html lang="en" className={`${sans.variable} ${mono.variable} ${serif.variable}`} suppressHydrationWarning>
+      <head>
         <script
           dangerouslySetInnerHTML={{
-            __html:
-              "try{var d=document.documentElement;if(!matchMedia('(prefers-reduced-motion: reduce)').matches){d.classList.add('fx-ready');setTimeout(function(){if(!document.querySelector('[data-reveal].is-in'))d.classList.add('fx-done')},4000)}}catch(e){}",
+            __html: `(function(){try{var t=localStorage.getItem("merrymen-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark";}catch(e){document.documentElement.dataset.theme="dark";}})();`,
           }}
         />
+      </head>
+      <body>
         <div className="page">
-          <div className="ambient" />
-          <div className="halftone" />
-          <div className="grain" />
           <ScrollFx />
           <Nav />
-          <main>{children}</main>
+          <div id="main-content" tabIndex={-1}>{children}</div>
           <Footer />
         </div>
       </body>

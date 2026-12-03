@@ -42,17 +42,69 @@ export const robinhoodTestnet = defineChain({
 });
 
 /**
+ * EVM chain ids the ids.ts registry names that are NOT Robinhood Chain, by the
+ * registry's label: Elysium, named so it can be built on and supported nowhere.
+ * Plain numbers rather than an ids.ts import because chain.ts is bundled on its
+ * own by the iOS signing engine, the SDK and the site, and ids.ts would bring
+ * @noble with it. chain.test.ts holds this map equal to the registry.
+ */
+export const OTHER_NAMED_EVM_CHAINS: ReadonlyMap<number, string> = new Map([
+  [99901, "Elysium"],
+  [99801, "Elysium Testnet"],
+]);
+
+/**
  * Resolve a chain object from a grant/selector chain id. Anything that isn't
  * the testnet id is treated as mainnet — the two Robinhood chains are the only
  * chains this product runs on.
+ *
+ * EXCEPT A CHAIN THE REGISTRY NAMES AS ANOTHER ONE, which throws: read as
+ * Robinhood mainnet, an Elysium id would aim every read, explorer link and
+ * signature at the wrong chain without a word. No caller sees a change today,
+ * because grant intake refuses every chain but 4663 and 46630
+ * (isRobinhoodChainId), so prod holds no such id. Every id the registry does
+ * NOT name keeps the lenient answer; flipping that still needs the read of
+ * prod described below.
  */
 export function chainForId(id: number): typeof robinhoodChain | typeof robinhoodTestnet {
+  const other = OTHER_NAMED_EVM_CHAINS.get(id);
+  if (other !== undefined) throw new Error(`chain id ${id} is ${other}, not Robinhood Chain`);
   return id === robinhoodTestnet.id ? robinhoodTestnet : robinhoodChain;
 }
 
-/** Block-explorer base URL for a chain id (Blockscout on both chains). */
+/** Block-explorer base URL for a chain id (Blockscout on both chains); throws where chainForId does. */
 export function explorerFor(chainId: number): string {
   return chainForId(chainId).blockExplorers!.default.url;
+}
+
+/** One of the two chain ids this product runs on. */
+export type RobinhoodChainId = typeof robinhoodChain.id | typeof robinhoodTestnet.id;
+
+/** Exactly 4663 or 46630, as a number: a numeric string, a float or a missing id is neither. */
+export function isRobinhoodChainId(id: unknown): id is RobinhoodChainId {
+  return id === robinhoodChain.id || id === robinhoodTestnet.id;
+}
+
+/**
+ * STRICT VARIANTS, FOR NEW CODE. chainForId and explorerFor above map every id
+ * but the testnet to mainnet, which is what lets a Solana grant, a typo or a
+ * missing id read as Robinhood Chain. These throw on anything that is not one
+ * of the two Robinhood chain ids instead, as ids.ts requireChain does.
+ *
+ * The lenient pair stays as it is: flipping it would change what existing
+ * callers do with whatever ids prod already holds, and that needs a read of
+ * prod first. Its one exception, an id the registry names as another chain,
+ * is described above; prod cannot hold one.
+ */
+export function chainForIdStrict(id: unknown): typeof robinhoodChain | typeof robinhoodTestnet {
+  if (id === robinhoodChain.id) return robinhoodChain;
+  if (id === robinhoodTestnet.id) return robinhoodTestnet;
+  throw new Error(`unknown chain id: ${String(id).slice(0, 80)}`);
+}
+
+/** As explorerFor, but an unknown chain id throws (chainForIdStrict). */
+export function explorerForStrict(chainId: unknown): string {
+  return chainForIdStrict(chainId).blockExplorers!.default.url;
 }
 
 /**
@@ -62,6 +114,24 @@ export function explorerFor(chainId: number): string {
  * mismatch guard exists for simply cannot happen on this path.
  */
 export function pimlicoBundlerUrl(chainId: number, apiKey: string): string {
+  return `https://api.pimlico.io/v2/${chainId}/rpc?apikey=${encodeURIComponent(apiKey)}`;
+}
+
+/**
+ * The Pimlico PAYMASTER RPC — the same endpoint as the bundler.
+ *
+ * Verified by probe, not by documentation: `pm_getPaymasterStubData` against
+ * chain 4663 on this URL returns a real paymaster address and signed
+ * paymasterData. That mattered enough to check, because the alternative to
+ * Pimlico serving one here is deploying our own paymaster contract.
+ *
+ * A separate function despite being the same string today, for the reason the
+ * bundler helper exists: the chain id is stamped from the grant, so a testnet
+ * grant can never reach a mainnet sponsor. Deliberately NOT an operator-supplied
+ * override — an override would reintroduce the wrong-chain class this shape makes
+ * impossible, and bundlerChainMismatch only inspects the bundler URL.
+ */
+export function pimlicoPaymasterUrl(chainId: number, apiKey: string): string {
   return `https://api.pimlico.io/v2/${chainId}/rpc?apikey=${encodeURIComponent(apiKey)}`;
 }
 

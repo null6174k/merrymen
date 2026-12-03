@@ -13,9 +13,9 @@
  * so the CLI can decide what to do next without scraping prose.
  */
 
-import { chainForId, pimlicoBundlerUrl, robinhoodChain } from "../../packages/core/src/index";
+import { chainForId, pimlicoBundlerUrl, robinhoodChain, isGrantPurpose } from "../../packages/core/src/index";
 import { resolveConfig } from "./settings";
-import { planRecovery, recoverFunds } from "./recover";
+import { ownerFromPrivateKey, planRecovery, recoverFunds } from "./recover";
 
 const say = (s: string) => process.stderr.write(`${s}\n`);
 const emit = (obj: unknown) => process.stdout.write(`__RESULT__${JSON.stringify(obj)}\n`);
@@ -44,28 +44,93 @@ async function main() {
     process.exit(2);
   }
 
+  const purpose = process.env.MERRYMEN_RECOVER_PURPOSE ?? "spot";
+  if (!isGrantPurpose(purpose)) { emit({ ok: false, error: "bad-wallet-purpose" }); process.exit(2); }
+  // The install owns RPC/bundler credentials. The selected wallet chooses only
+  // derivation and its sweep list, never another wallet's trading configuration.
   const cfg = resolveConfig();
   const chain = chainForId(chainId);
   const rpcUrl = chainId === robinhoodChain.id ? cfg.rpcMainnet : cfg.rpcTestnet;
 
   try {
     if (mode === "plan") {
-      const plan = await planRecovery({ chain, ownerPrivateKey: ownerKey, rpcUrl, expectedSmartAccount: expect });
+      const plan = await planRecovery({
+        purpose,
+        chain,
+        owner: ownerFromPrivateKey(ownerKey),
+        rpcUrl,
+        expectedSmartAccount: expect,
+        extraTokens: purpose === "spot" ? cfg.customTokens : [],
+      });
       say(`  smart account : ${plan.smartAccount}`);
       say(`  owner EOA     : ${plan.ownerAddress}   ${"<- what MetaMask shows when you import the key"}`);
       say(`  native gas    : ${(Number(plan.gasWei) / 1e18).toFixed(6)} ETH`);
       if (plan.balances.length === 0) {
-        say("  holdings      : none — this account is empty");
+        // Only claim empty when we actually READ everything. Otherwise say what
+        // we could not see — "this account is empty" is how someone concludes
+        // their money is gone because an RPC blinked.
+        //
+        // AND NOT WHEN THE CLASS VAULT HOLDS SOMETHING. The vault is a separate
+        // contract holding tokens the ACCOUNT does not, so an owner whose whole
+        // book was class positions used to be told they had nothing by the one
+        // command that exists to get money out.
+        // ACROSS EVERY VAULT. Counting only the primary one is how "this
+        // account is empty" gets printed over a full second vault.
+        const heldInVaults = plan.classVaults.reduce((n, v) => n + v.holdings.length, 0);
+        say(
+          heldInVaults
+            ? `  holdings      : none in the account itself — but your class vault${plan.classVaults.length > 1 ? "s hold" : " holds"} ${heldInVaults} token(s), listed below. They are recoverable.`
+            : plan.unreadable.length
+              ? `  holdings      : none found, but ${plan.unreadable.join(", ")} could not be read — that is NOT a zero balance. Check the RPC and rerun.`
+              : "  holdings      : none — this account is empty",
+        );
       } else {
         say("  holdings:");
-        for (const b of plan.balances) say(`    • ${b.amount} ${b.symbol}`);
+        for (const b of plan.balances) say(`    • ${b.amount} ${b.symbol}${b.note ? `  (${b.note})` : ""}`);
+        if (plan.unreadable.length) say(`  NOT READ      : ${plan.unreadable.join(", ")} — there may be more here than this list shows.`);
+      }
+      // THE CLASS VAULT, SHOWN SEPARATELY because recovering it is a separate
+      // operation: `sweep` moves a token to the account, and only then can the
+      // ordinary transfer reach it. An owner reading this should be able to see
+      // that their coins exist, where they are, and that they can get them out
+      // without anything of ours running.
+      // ONE BLOCK PER VAULT. After v2 an account has two, and a confirmation
+      // that names a strict subset of what the operation moves has shipped here
+      // once already. The version label is what lets an owner tell them apart —
+      // both are "this account's class vault" and only one is the current one.
+      for (const v of plan.classVaults) {
+        const label = v.version === null ? "class vault" : `class vault v${v.version}`;
+        say(`  ${label.padEnd(14)}: ${v.vault}`);
+        if (v.holdings.length === 0) {
+          say(v.note ? `    (nothing found, but ${v.note})` : "    (empty — no class positions)");
+        } else {
+          for (const h of v.holdings) say(`    • ${h.amount} ${h.symbol}`);
+          say("    these sweep to your account first, then out with everything else — two operations, one command");
+          if (v.note) say(`    NOTE: ${v.note}`);
+        }
       }
       emit({
         ok: true,
         smartAccount: plan.smartAccount,
         ownerAddress: plan.ownerAddress,
         gasWei: plan.gasWei.toString(),
-        balances: plan.balances.map((b) => ({ symbol: b.symbol, amount: b.amount })),
+        unreadable: plan.unreadable,
+        balances: plan.balances.map((b) => ({ symbol: b.symbol, amount: b.amount, note: b.note })),
+        // classVault/classHoldings/classNote stay, unchanged in meaning, so a
+        // script reading this line keeps working. classVaults is the whole book.
+        classVault: plan.classVault,
+        classNote: plan.classNote,
+        classHoldings: plan.classHoldings.map((h) => ({
+          token: h.token,
+          symbol: h.symbol,
+          amount: h.amount,
+        })),
+        classVaults: plan.classVaults.map((v) => ({
+          vault: v.vault,
+          version: v.version,
+          note: v.note,
+          holdings: v.holdings.map((h) => ({ token: h.token, symbol: h.symbol, amount: h.amount })),
+        })),
       });
       process.exit(0);
     }
@@ -80,17 +145,35 @@ async function main() {
     }
     say(`  sweeping to ${to} …`);
     const res = await recoverFunds({
+      purpose,
       chain,
-      ownerPrivateKey: ownerKey,
+      owner: ownerFromPrivateKey(ownerKey),
       bundlerUrl,
       rpcUrl,
       to,
       expectedSmartAccount: expect,
+      extraTokens: purpose === "spot" ? cfg.customTokens : [],
     });
     if (!res.txHash) {
-      say("  nothing to sweep — account is empty");
-      emit({ ok: true, txHash: null, balances: [] });
+      // Three different things reach here and they are NOT the same fact.
+      if (res.skipped.length) {
+        say("  nothing moved — every token held here refused to transfer:");
+        for (const sk of res.skipped) say(`    • ${sk.symbol}: ${sk.reason}`);
+      } else if (res.unreadable.length) {
+        say(`  nothing swept, but ${res.unreadable.join(", ")} could not be read — do not treat this as empty.`);
+      } else {
+        say("  nothing to sweep — account is empty");
+      }
+      emit({ ok: true, txHash: null, balances: [], skipped: res.skipped, unreadable: res.unreadable });
       process.exit(0);
+    }
+    if (res.skipped.length) {
+      say("  left behind (they refused to transfer):");
+      for (const sk of res.skipped) say(`    • ${sk.symbol}: ${sk.reason}`);
+    }
+    if (res.nativeSweptWei > 0n) {
+      say(`  ✓ also swept ${(Number(res.nativeSweptWei) / 1e18).toFixed(6)} ETH ` +
+          `(${(Number(res.nativeReservedWei) / 1e18).toFixed(6)} left to pay for this op)`);
     }
     say(`  ✓ swept — tx ${res.txHash}`);
     emit({
@@ -99,6 +182,8 @@ async function main() {
       to: res.to,
       smartAccount: res.smartAccount,
       balances: res.balances.map((b) => ({ symbol: b.symbol, amount: b.amount })),
+      nativeSweptWei: res.nativeSweptWei.toString(),
+      nativeReservedWei: res.nativeReservedWei.toString(),
     });
     process.exit(0);
   } catch (e) {

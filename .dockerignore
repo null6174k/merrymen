@@ -1,0 +1,29 @@
+# Deps + build output are produced inside the image, never copied in.
+node_modules
+**/node_modules
+web/.next
+.next
+
+# Local state, never an artifact — a hosted deploy keeps state in Postgres.
+.data
+**/.merrymen
+children
+tenants
+tenant-settings
+
+# VCS + scratch
+.git
+.gitignore
+.codex
+**/.codex
+.env*
+**/.env*
+.vercel
+**/.vercel
+*.log
+contracts/artifacts
+contracts/cache
+contracts/solana/target
+contracts/solana/runtime-tests/target
+# Test-only mainnet fixtures, third-party program copies among them (fixtures/jupiter/NOTICE.md).
+contracts/solana/runtime-tests/fixtures

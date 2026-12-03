@@ -1,0 +1,46 @@
+# npx tsx spikes/elysium-accounts/accounts.ts — run 2026-11-27, read-only, throwaway keys
+
+══ Elysium testnet · chain 99801 ══════════════════════════════════════
+  meta factory → Kernel v3.3 factory: NOT approved
+  SDK default derivation        0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142  initCode → DIRECT Kernel factory
+  EntryPoint, META initCode     0x0000000000000000000000000000000000000000
+  EntryPoint, DIRECT initCode   0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  wall moves the address?       no
+  grant round trip (worker)     same address · initCode → DIRECT Kernel factory · re-derivation verified
+  Pimlico standard fee          0.1260 gwei (HYPE)
+  A. sudo deploy + approve · META                REFUSED  code -32500 · UserOperation reverted during simulation with reason: AA13 initCode failed or OOG
+  B. sudo deploy + approve · DIRECT              OK       verif 348329 · call 17955 · preVerif 52016 · total 418300
+  C. wall first op (deploy+enable+approve) · META REFUSED  code -32500 · UserOperation reverted during simulation with reason: AA13 initCode failed or OOG
+  D. wall first op (deploy+enable+approve) · DIRECT OK       verif 7408143 · call 17955 · preVerif 243138 · total 7669236
+
+══ Elysium mainnet · chain 99901 ══════════════════════════════════════
+  meta factory → Kernel v3.3 factory: NOT approved
+  SDK default derivation        0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142  initCode → DIRECT Kernel factory
+  EntryPoint, META initCode     0x0000000000000000000000000000000000000000
+  EntryPoint, DIRECT initCode   0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  wall moves the address?       no
+  grant round trip (worker)     same address · initCode → DIRECT Kernel factory · re-derivation verified
+  Pimlico standard fee          0.6300 gwei (HYPE)
+  A. sudo deploy + approve · META                REFUSED  code -32500 · UserOperation reverted during simulation with reason: AA13 initCode failed or OOG
+  B. sudo deploy + approve · DIRECT              OK       verif 348329 · call 17955 · preVerif 51945 · total 418229
+  C. wall first op (deploy+enable+approve) · META REFUSED  code -32500 · UserOperation reverted during simulation with reason: AA13 initCode failed or OOG
+  D. wall first op (deploy+enable+approve) · DIRECT OK       verif 7408143 · call 17955 · preVerif 242949 · total 7669047
+
+══ Robinhood mainnet (control) · chain 4663 ══════════════════════════════════════
+  meta factory → Kernel v3.3 factory: approved
+  SDK default derivation        0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142  initCode → META factory
+  EntryPoint, META initCode     0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  EntryPoint, DIRECT initCode   0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  wall moves the address?       no
+  grant round trip (worker)     same address · initCode → META factory · re-derivation verified
+  Pimlico standard fee          0.0259 gwei (ETH)
+  A. sudo deploy + approve · META                OK       verif 358217 · call 50180 · preVerif 52363 · total 460760
+  B. sudo deploy + approve · DIRECT              OK       verif 348329 · call 50180 · preVerif 51945 · total 450454
+  C. wall first op (deploy+enable+approve) · META OK       verif 7418031 · call 50180 · preVerif 243367 · total 7711578
+  D. wall first op (deploy+enable+approve) · DIRECT OK       verif 7408143 · call 50180 · preVerif 242949 · total 7701272
+
+══ same owner key, every chain ══════════════════════════════════
+  Elysium testnet              0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  Elysium mainnet              0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  Robinhood mainnet (control)  0xd62B5b9Fb2B544Ab4682fFC209a0494762cF9142
+  ONE address on every chain

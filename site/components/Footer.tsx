@@ -6,6 +6,14 @@ const GITHUB = "https://github.com/millw14/merrymen";
 const NPM = "https://www.npmjs.com/package/merrymen";
 const X_URL = "https://x.com/MerrymenAI";
 const SUPPORT = "support@merrymen.dev";
+/**
+ * The beta testers' room. Labelled "Beta group" rather than "Telegram" on
+ * purpose — the Product and Docs columns already say "Telegram", meaning the
+ * bot you connect to your own agent. Three identical labels pointing at two
+ * unrelated things is how someone ends up pasting a bot token into a group
+ * chat. Kept in sync with TELEGRAM_BETA in app/page.tsx.
+ */
+const TELEGRAM_BETA = "https://t.me/+oL-7xzghFwA4OTc8";
 
 export function Footer() {
   return (
@@ -17,12 +25,15 @@ export function Footer() {
               <Logo size={20} />
               <span>merrymen</span>
             </Link>
-            <p>Trading agents you never have to trust. Your keys, your caps, your machine — enforced on-chain.</p>
+            <p>Trading agents you never have to trust. Non-custodial on-chain trading: your owner key, your caps, your call.</p>
           </div>
 
           <div className="foot-col">
             <h5>Product</h5>
             <Link href="/#features">Features</Link>
+            <Link href="/memescope">Memescope</Link>
+            <Link href="/dashboard">Your merryman, live</Link>
+            <Link href="/watch">Watch it trade</Link>
             <Link href="/#telegram">Telegram</Link>
             <Link href="/#install">Install</Link>
             <Link href="/#safety">Safety model</Link>
@@ -31,6 +42,9 @@ export function Footer() {
           <div className="foot-col">
             <h5>Docs</h5>
             <Link href="/docs">Getting started</Link>
+            <Link href="/api">API & SDK</Link>
+            <Link href="/claude">Use it in Claude</Link>
+            <Link href="/grok">Use it in Grok</Link>
             <Link href="/docs#wallet">Create a wallet</Link>
             <Link href="/docs#telegram">Set up Telegram</Link>
             <Link href="/docs#pc-control">PC control</Link>
@@ -39,6 +53,7 @@ export function Footer() {
 
           <div className="foot-col">
             <h5>Project</h5>
+            <a href={TELEGRAM_BETA} target="_blank" rel="noreferrer">Beta group</a>
             <a href={X_URL} target="_blank" rel="noreferrer">X (Twitter)</a>
             <a href={GITHUB} target="_blank" rel="noreferrer">GitHub</a>
             <a href={NPM} target="_blank" rel="noreferrer">npm</a>

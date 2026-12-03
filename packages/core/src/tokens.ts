@@ -29,7 +29,118 @@ export interface StockToken {
   address: `0x${string}`;
   /** Chainlink AggregatorV3 feed (USD). null = no feed published yet. */
   chainlinkFeed: `0x${string}` | null;
-  kind: "stock" | "etf";
+  /**
+   * "stock"/"etf" are issuer-backed Stock Tokens with Chainlink feeds and
+   * ERC-8056 multipliers. "memecoin" is any other ERC-20 on the chain: no feed,
+   * no multiplier, priced from a DEX pool and only when the pool is deep enough
+   * to be worth trusting (see worker/src/venues/pool-price.ts).
+   */
+  kind: "stock" | "etf" | "memecoin";
+  /** ERC-20 decimals. Stock tokens and WETH are 18; a memecoin can be anything,
+   * and the asset model needs the real figure to value it at all. */
+  decimals?: number;
+  /**
+   * How this token reaches USD. Live pool data for Robinhood Chain (2026-07)
+   * shows ~75% of pools quote against WETH rather than USDG, so most memecoins
+   * price via TOKEN/WETH × WETH/USDG. Stock tokens have direct USDG pairs.
+   * Undefined means "try direct, then WETH" — the routing default.
+   */
+  quote?: "usdg" | "weth";
+}
+
+/**
+ * User-added tokens live in settings, not here — this file is the curated,
+ * issuer-backed registry and stays that way. A memecoin the owner adds is
+ * their choice and their risk, so it is stored with their config and must pass
+ * the same liquidity/divergence guards as anything else before it is valued.
+ */
+export interface CustomToken {
+  symbol: string;
+  address: `0x${string}`;
+  decimals: number;
+}
+
+/**
+ * A price AND where it came from.
+ *
+ * Chainlink, a Uniswap pool, and a brokerage quote are not the same evidential
+ * quality: the first is an external feed that costs real money to move, the
+ * second is a pool balance, the third is the venue's own last-trade print. All
+ * three end up as an 8dp number, and once they're just numbers nothing
+ * downstream can tell them apart — so the provenance travels with the price.
+ *
+ * `source` is REQUIRED, never optional with a default. A field someone forgot to
+ * set must not silently read as "trustworthy". It is also load-bearing for
+ * VALUATION, not just display: chainlink quotes USD per ERC-8056 UI share (the
+ * multiplier applies), while pool and broker quote the market's own unit, which
+ * already reflects any split (the multiplier must NOT apply) — see
+ * worker/src/positions.ts, valuationMultiplierFor.
+ */
+export interface PriceQuote {
+  /** USD per whole token, 8dp — the same unit Chainlink feeds emit. */
+  price8: bigint;
+  /** Chainlink feed older than 2h. Expected on weekends (feeds run 24/5). */
+  stale: boolean;
+  /**
+   * "broker" = Robinhood get_equity_quotes on the Agentic-account rail.
+   * "v4" = a Uniswap v4 pool. Its own class for the same reason "curve" is:
+   * v4 moved TWAP into hooks, so a vanilla pool has no oracle and the spot-vs-
+   * TWAP divergence check cannot be run. It passed a DEPTH floor, an LP-FEE
+   * ceiling and a round-trip cost check instead — good enough to value a
+   * holding, and still inside the scout budget on the buy side.
+   * "curve" = a Pons bonding curve. A DIFFERENT EVIDENTIAL CLASS from "pool":
+   * a pool quote passed a depth floor AND a spot-vs-TWAP divergence band, and
+   * a curve quote passed neither because a curve has no oracle to diverge
+   * from. It is good enough to value something already held; it is not good
+   * enough to authorise a new buy, and the scout ceiling still applies to it.
+   * "sampled" = a Uniswap v3 pool too new to keep an oracle of its own, priced
+   * at the worker's own time-weighted series of its spot (worker/src/venues/
+   * spot-sampler.ts). A ready series passed a depth floor and a spot-vs-average
+   * band like a pool quote, over minutes rather than fifteen; it may authorise
+   * a fast Trencher vault entry and no other buy. See `sampled` below.
+   */
+  source: "chainlink" | "pool" | "broker" | "curve" | "v4" | "sampled";
+  /** For pool prices: route + depth, so a human can judge the number. */
+  detail?: string;
+  /**
+   * Depth behind this price, raw USDG (6dp) — the same unit as
+   * `PriceGuard.minLiquidityUsdg` and `Discovery.liquidityUsdg`.
+   *
+   * OPTIONAL, AND ABSENCE IS A REAL VALUE. Chainlink and broker quotes have no
+   * depth concept at all, and downstream is written so that null SKIPS the
+   * liquidity-drain check while 0 FIRES it — so collapsing "I could not read
+   * depth" into "the pool is empty" would turn a missing fact into a forced
+   * liquidation. Never write 0n to mean unknown.
+   *
+   * This exists because the number used to be recovered by running a regex over
+   * `detail`, which is prose formatted with `toLocaleString`. On any host whose
+   * locale groups with dots or uses non-Latin digits — de-DE, fr-FR, ru-RU,
+   * ar-EG — that match failed for every pool over $1,000, silently emptying the
+   * depth map. Two live consequences: trencher's rug defence was off, and the
+   * trench entry baseline was stamped 0 through an ON CONFLICT DO NOTHING
+   * upsert, so it stayed 0 for the position's whole life. A number should never
+   * have been round-tripped through a sentence.
+   */
+  liquidityUsdg?: bigint;
+  /**
+   * On a "sampled" quote only: how much series stands behind it. `ready` is
+   * the only thing a buy may be authorised by — an unready series still values
+   * a holding, the way a v4 mark does, and never opens one.
+   */
+  sampled?: { readings: number; spanSec: number; ready: boolean };
+}
+
+/** Reject anything that isn't a plausible ERC-20 entry before it can reach a
+ * policy allowlist or a price lookup. Shape only — depth is checked on-chain. */
+export function isValidCustomToken(t: unknown): t is CustomToken {
+  if (!t || typeof t !== "object") return false;
+  const c = t as Partial<CustomToken>;
+  if (typeof c.symbol !== "string" || !/^[A-Za-z0-9._-]{1,16}$/.test(c.symbol)) return false;
+  if (typeof c.address !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(c.address)) return false;
+  if (typeof c.decimals !== "number" || !Number.isInteger(c.decimals) || c.decimals < 0 || c.decimals > 36) {
+    return false;
+  }
+  return true;
 }
 
 /** Shared upgrade beacon behind every Stock Token BeaconProxy. */
@@ -83,18 +194,52 @@ export const STOCK_TOKENS: StockToken[] = [
 ];
 
 /**
- * Stock tokens with a live Uniswap v3 pool on Robinhood Chain — the ONLY tokens
- * merrymen can actually swap today (it executes on Uniswap v3). Verified via
- * QuoterV2 across the 500/3000/10000 fee tiers on 2026-07-16: QQQ, NVDA, TSLA
- * route; AAPL/MSFT/AMZN/PLTR/SPCX/SPY (and others) have NO v3 pool — they trade on
- * Uniswap v4 + Doppler and no-route on v3 until a Rialto or v4 path is wired up.
+ * Stock tokens the grant's call policy may approve for a SELL. Every entry was
+ * verified via QuoterV2 across the 500/3000/10000 fee tiers on **2026-07-27**,
+ * in BOTH directions — a buy that quotes and a sell that doesn't is a trap, not
+ * a feature.
  *
- * Single source of truth: the default basket (SETTINGS_DEFAULTS.basketSymbols) and
- * the grant's on-chain sell-approval allowlist (web/src/lib/session.ts) are both
- * drawn from this set, so a fresh agent can actually buy AND sell out of the box.
- * Re-run the routing check and extend this as more pools are seeded.
+ * THIS LIST GOES STALE, AND THAT USED TO COST PEOPLE MONEY. It last read
+ * QQQ/NVDA/TSLA (checked 2026-07-16); eleven days later AAPL, AMZN, GOOGL,
+ * MSFT, MU, SPCX, USAR, SGOV, SLV, SPY and USO all had live pools. Meanwhile
+ * /settings offered every registry symbol as a basket option and approving USDG
+ * is generic, so an owner could pick AAPL, watch the agent buy it, and never be
+ * able to sell — the exit reverted at the wall, silently, until they tried.
+ *
+ * Widening the list fixes today. What stops it recurring is the runtime rule in
+ * worker/src/policy.ts: a BUY is refused unless the signed key can sell that
+ * token back. Never enter a position you cannot exit — so the next pool seeded
+ * on this chain is a missed opportunity, never a trapped position.
+ *
+ * Re-verify with `npx tsx scripts/probe-tradability.mts` and extend as pools
+ * appear. Tokens still absent (BABA, BE, COIN, CRCL, CRWV, INTC, META, ORCL,
+ * PLTR, SNDK) have no v3 pool at all, so they no-route on both sides — visibly
+ * skipped, never held.
  */
-export const TRADEABLE_SYMBOLS = ["QQQ", "NVDA", "TSLA"] as const;
+export const TRADEABLE_SYMBOLS = [
+  "AAPL", "AMZN", "GOOGL", "MSFT", "MU", "NVDA", "SPCX", "TSLA", "USAR",
+  "QQQ", "SGOV", "SLV", "SPY", "USO",
+] as const;
+
+/**
+ * What grants issued BEFORE 2026-07-27 baked into their call policy.
+ *
+ * The tradable set is sealed into a signed session key, so widening the list
+ * above does nothing for a key that was already signed — and assuming otherwise
+ * is precisely the trap this release fixes. A grant declares which set it
+ * carries via the "tradeable-v2" entry in grantFeatures; without it, this is the
+ * set, and the worker says so instead of letting a sell revert at the wall.
+ */
+export const LEGACY_TRADEABLE_SYMBOLS = ["QQQ", "NVDA", "TSLA"] as const;
+
+/**
+ * What a FRESH agent buys out of the box — deliberately not the whole tradable
+ * set. These are two different questions and coupling them was a shortcut: the
+ * allowlist should cover everything with an exit, while the default basket stays
+ * a handful of the deepest names rather than spreading a first deposit across
+ * fourteen legs. Owners widen it themselves in /settings.
+ */
+export const DEFAULT_BASKET_SYMBOLS = ["QQQ", "NVDA", "TSLA"] as const;
 
 /** Minimal Stock ABI — the surface merrymen reads. Extracted from verified source 2026-07-09. */
 export const STOCK_ABI = [
@@ -116,3 +261,159 @@ export const STOCK_ABI = [
   { type: "event", name: "Transfer", inputs: [{ name: "from", type: "address", indexed: true }, { name: "to", type: "address", indexed: true }, { name: "value", type: "uint256", indexed: false }] },
   { type: "event", name: "UIMultiplierUpdated", inputs: [{ name: "oldMultiplier", type: "uint256", indexed: false }, { name: "newMultiplier", type: "uint256", indexed: false }, { name: "effectiveAtTimestamp", type: "uint256", indexed: false }] },
 ] as const;
+
+/**
+ * Short provenance tag for a price, for anywhere a human or a model reads one.
+ *
+ * Exists because the display sites all used to ask `source === "pool"` with an
+ * implicit else meaning "Chainlink-grade". That is fine while there are two
+ * sources and silently wrong the moment there are four: a bonding-curve mark
+ * would have rendered with the feed's colour, no tag, and — worst of the three
+ * — no marker in the ledger string handed to the strategist, which would then
+ * narrate an unoracled number as if a feed had published it.
+ *
+ * Chainlink returns "" because it is the baseline every other source is being
+ * distinguished FROM; tagging it would put a label on every row and so label
+ * nothing.
+ */
+export function priceSourceTag(source: string): string {
+  switch (source) {
+    case "pool":
+      return "pool px";
+    case "broker":
+      return "broker px";
+    case "curve":
+      // Deliberately not "pool px". A curve price passed no divergence band and
+      // has no oracle behind it; showing it as a pool price would overstate
+      // what is known about it.
+      return "curve px";
+    case "sampled":
+      // Not "pool px" either: the average is ours, not the pool's oracle.
+      return "sampled px";
+    default:
+      return "";
+  }
+}
+
+/**
+ * One sentence explaining what a price source's tag means.
+ *
+ * Kept beside `priceSourceTag` so a tag can never be shown with the wrong
+ * explanation. That is not hypothetical: widening a `=== "pool"` test to
+ * `!== "chainlink"` without touching the label showed a bonding-curve mark as
+ * "pool px" under a tooltip asserting it had passed depth AND divergence
+ * checks — two guards that cannot even run on a curve.
+ */
+export function priceSourceNote(source: string): string {
+  switch (source) {
+    case "pool":
+      return "pool px = a Uniswap time-averaged price, not a Chainlink feed — it passed the depth and divergence checks, but it's a thinner claim.";
+    case "broker":
+      return "broker px = the venue's own last-trade print, not a Chainlink feed.";
+    case "curve":
+      return "curve px = read straight off a bonding curve. There is no oracle behind it and no divergence check — the reserves are the entire market, so one trade can move it a long way.";
+    case "sampled":
+      return "sampled px = a new Uniswap pool with no price history of its own, averaged from our own readings over the last few minutes. It passed the depth check, but it's a thinner claim than a pool's own time-averaged price.";
+    default:
+      return "";
+  }
+}
+
+/**
+ * The four research desks Brain can run. Merrymen decides this, never the model.
+ *
+ * A desk is a set of analyst lenses: an equity has earnings, a memecoin has
+ * liquidity and a crowd. Running a fundamentals analyst on a memecoin produces
+ * confident text about nothing, which is worse than no analyst at all — it
+ * arrives looking like evidence.
+ */
+export type InstrumentClass = "equity-token" | "crypto-native" | "memecoin" | "stablecoin";
+
+/**
+ * Which desk this token gets, from what the token actually IS.
+ *
+ * THE RULE IS THE TABLE. `STOCK_TOKENS` is the issuer-backed set: Chainlink
+ * feeds, ERC-8056 multipliers, and a price that updates 24/5 because the
+ * underlying market is open 24/5. Anything else on this chain arrived from
+ * discovery — no feed, no multiplier, priced from a DEX pool, and trading
+ * around the clock. That distinction is not a taxonomy preference; it decides
+ * whether "the price is stale" means "the market is shut" or "something is
+ * wrong".
+ *
+ * WHY ADDRESS AND NOT SYMBOL. A discovered token may call itself AAPL. The
+ * address is the identity, and matching on the name would let a launchpad token
+ * pick its own research desk.
+ *
+ * Unknown address ⇒ `memecoin`, which is the CAUTIOUS arm rather than the
+ * lenient one: it routes to liquidity and on-chain lenses and away from
+ * fundamentals, which is the right treatment for something nobody has verified.
+ */
+export function instrumentClassOf(address: string): InstrumentClass {
+  const a = address.trim().toLowerCase();
+  const known = STOCK_TOKENS.find((t) => t.address.toLowerCase() === a);
+  if (!known) return "memecoin";
+  switch (known.kind) {
+    case "stock":
+    case "etf":
+      return "equity-token";
+    case "memecoin":
+      return "memecoin";
+  }
+}
+
+/**
+ * WHICH KINDS OF THING THE OWNER WANTS TRADED.
+ *
+ * Asked for in the beta by several people at once: "there should be an option
+ * mode for stocks only, crypto only, combo, or meme coin only" — and, from
+ * someone whose agent kept answering about a basket of stocks he did not care
+ * about, "i still can't understand how let the agent trade tokens and not only
+ * stocks".
+ *
+ * THREE VALUES, NOT FOUR, and the missing fourth is deliberate.
+ * `instrumentClassOf` can only ever return `equity-token` or `memecoin` — the
+ * rule is "in STOCK_TOKENS ⇒ equity, else memecoin", so `crypto-native` and
+ * `stablecoin` are declared arms it never produces. Shipping "crypto only" and
+ * "meme coins only" as separate modes would be two names for one filter: a
+ * control that cannot do what its label says. The picker still offers a
+ * meme-coin card; it writes `crypto` plus the switches that already govern
+ * buying things nobody can price, and says so on the card.
+ */
+export type AssetMode = "all" | "stocks" | "crypto";
+
+/**
+ * May this asset mode trade this token?
+ *
+ * ADDRESS-KEYED, inheriting the reason `instrumentClassOf` gives above: "A
+ * discovered token may call itself AAPL. The address is the identity, and
+ * matching on the name would let a launchpad token pick its own research desk."
+ * Symbol-keyed, a coin named NVDA would pick its own asset mode.
+ *
+ * WHAT THIS MUST NEVER BE USED FOR: deciding what to WATCH. `snap.holdings` is
+ * the watch set intersected with real balances, and every mechanical exit —
+ * stop-loss, take-profit — iterates it. Filtering the watch set would strip a
+ * held position of its exits AND drop equity by that position's value in one
+ * tick, against a high-water mark that only ratchets up, tripping the drawdown
+ * breaker. A settings checkbox that bricks a live account. This filters what may
+ * be BOUGHT; a class switched off stays watched, priced, valued and sellable.
+ */
+export function assetModeAllows(mode: AssetMode, address: string): boolean {
+  if (mode === "all") return true;
+  const equity = instrumentClassOf(address) === "equity-token";
+  return mode === "stocks" ? equity : !equity;
+}
+
+/**
+ * Does this instrument's price come from a market that closes?
+ *
+ * A tokenised equity tracks a 24/5 Chainlink feed, so outside US market hours
+ * its price is legitimately hours old and `staleFeeds` says so. A pool-priced
+ * token trades continuously and a stale reading there means the POOL stopped
+ * being readable — a fault, not a weekend.
+ *
+ * The same flag, two entirely different facts. Anything reasoning about
+ * staleness has to know which one it is looking at.
+ */
+export function tradesAroundTheClock(address: string): boolean {
+  return instrumentClassOf(address) !== "equity-token";
+}

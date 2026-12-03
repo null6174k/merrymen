@@ -13,22 +13,84 @@
 
 import { esc } from "./api";
 import { CONTROL_KINDS, PC_CAP_OF, PC_KINDS, type Command } from "./interpreter";
+import { PERPS_ABSENT, PERPS_OWNER_ONLY, PERPS_UNREAD, readPerpsText, requestPerpsExit, type TelegramPerpsPort } from "./perps";
 import { resolveInRoot, shellAllowed, type PcActions } from "./pc";
 import { WALLET_TEXT } from "./reads";
+import { CONFIRM_TTL_SEC, killDoneText, killPromptText, type KillResult } from "./kill-confirm";
 
 /** A vetted action awaiting the user's explicit /confirm. Widened from the
  * original transfer-only store so a pending PC action and a pending transfer
  * share one per-chat slot (the latest ask wins). */
 export type PendingAction =
+  | { kind: "flatten-perps"; expectedAccount: `0x${string}`; expiresAt: number }
   | { kind: "transfer"; to: `0x${string}`; usdg: number; expiresAt: number }
   | { kind: "shell"; cmd: string; expiresAt: number }
   | { kind: "getfile"; path: string; expiresAt: number }
   | { kind: "type"; text: string; expiresAt: number }
   | { kind: "hotkey"; combo: string; expiresAt: number }
-  | { kind: "power"; action: "sleep" | "shutdown"; expiresAt: number };
+  | { kind: "power"; action: "sleep" | "shutdown"; expiresAt: number }
+  /**
+   * The kill switch, parked for confirmation like a transfer.
+   *
+   * It used to fire on a single message. It destroys the grant file, which for
+   * a grant that has never been replaced is the only on-disk copy of the owner
+   * key — so a misread instruction was a permanent loss of funds. A transfer of
+   * $5 asks first; ending the agent should too.
+   */
+  | { kind: "kill"; expiresAt: number }
+  /**
+   * A settings change the owner asked for by text, already parsed and
+   * range-checked (settings-chat.ts). Applied only on confirm, and the control
+   * switch is checked again then.
+   */
+  | { kind: "setting"; key: string; value: unknown; expiresAt: number }
+  /**
+   * Several settings changes, approved together (settings-chat.ts
+   * proposeManyChanges). Every one is a chat-route key whose value the chat's
+   * own spec accepts; all are checked again, and applied all-or-none.
+   */
+  | { kind: "settings"; changes: { key: string; value: unknown }[]; expiresAt: number }
+  /**
+   * A Fomo tail the owner asked for, its trader already resolved (read-only)
+   * to one provider user id. Nothing is stored until she presses a button on
+   * the card (service.ts tailCard): "Tell me only", or "+ consider their
+   * buys", offered only when following could act when the card was made
+   * (`considerOffered`) and checked again at the press. Owner-bound: the
+   * slot is keyed by her chat and id, and the press re-checks that she is
+   * still the linked owner in her own DM.
+   */
+  | {
+      kind: "fomo-tail";
+      userId: string;
+      handle: string;
+      hours: number;
+      considerOffered: boolean;
+      expiresAt: number;
+    };
+
+/** What anyone but the linked owner, in her own DM, hears for /tail, /untail and /tails. */
+export const TAIL_OWNER_ONLY_TEXT = "Only my owner can set up a tail.";
+/** A tail's confirm card waits this long for a press: ten minutes, like a settings question. */
+export const TAIL_CONFIRM_TTL_SEC = 600;
+
+/**
+ * What a kill actually did, so the reply can say exactly that. Defined with
+ * the kill's words in kill-confirm.ts, which the hold process shares.
+ */
+export type { KillResult };
 
 export interface CommandDeps {
+  /** The owner's private DM only. Request identity comes from Telegram's update, never message text. */
+  perps?: { owner: boolean; port: TelegramPerpsPort; requestId: string | null; askedAtSec: number };
+  walletPurpose?: "spot" | "perps";
   controlEnabled: boolean;
+  /**
+   * Hosted fleet (MERRYMEN_HOSTED)? The kill prompt has to say what a kill
+   * does HERE. Self-hosted it archives an owner key on the owner's machine.
+   * Hosted there is no owner key on the server to archive. Optional: absent
+   * means self-hosted, which is what every fixture predating it describes.
+   */
+  hosted?: boolean;
   /** Current chat per-action ceiling (telegramMaxActionUsdg). */
   maxActionUsdg: number;
   /** On-chain per-trade ceiling for clamping /cap; undefined when no grant armed. */
@@ -39,17 +101,38 @@ export interface CommandDeps {
   grantHasTransfer: boolean;
   reads: {
     status(): string;
+    /** `/wallet` — leads with the account address. Optional so existing hosts and
+     *  fixtures that predate it keep the old static signpost. */
+    wallet?(): string;
     positions(): string;
+    /** Liquidity depth for one ticker — a chain read, so always async. */
+    depth(symbol: string): Promise<string>;
     pnl(): string;
-    trades(): string;
+    trades(): string | Promise<string>;
     report(): string | Promise<string>;
     why(): string | Promise<string>;
     brag(): string | Promise<string>;
+    /** `/settings` — optional so fixtures that predate it still typecheck. */
+    settings?(): string;
   };
+  /**
+   * Settings by text. `proposeSetting` turns the owner's words into either a
+   * question (and parks it) or a plain reply; `applySetting` saves a confirmed
+   * change. Optional so hosts without them answer honestly instead of failing.
+   */
+  proposeSetting?(setting: string, value: string, changes?: string): string;
+  applySetting?(key: string, value: unknown): string;
+  /** Several confirmed changes, applied all-or-none. */
+  applySettings?(changes: readonly { key: string; value: unknown }[]): string;
   setStrategy(name: string): { ok: boolean; reason?: string };
   setCap(usdg: number): void;
   setPaused(paused: boolean): void;
-  kill(): { ok: boolean; reason?: string };
+  /**
+   * Destroy the grant. Self-hosted it archives the owner key first, and
+   * `archived` names the account kept. Hosted it queues the store removal
+   * (`revocation`).
+   */
+  kill(): KillResult | Promise<KillResult>;
   link(code: string): { ok: boolean; reason?: string };
   /** Build a bounded TradeIntent and route it through processIntent → policy wall. */
   trade(side: "buy" | "sell", symbol: string, usdg: number): Promise<string>;
@@ -67,7 +150,7 @@ export interface CommandDeps {
   setName(name: string): { ok: boolean; name?: string; reason?: string };
   remember(fact: string): boolean;
   soulInfo(): string;
-  forgetOwner(): void;
+  forgetOwner(): void | Promise<void>;
   // ── PC control (all gated: master switch + per-capability) ───────────────
   pcControlEnabled: boolean;
   capabilities: Set<string>;
@@ -83,10 +166,33 @@ export interface CommandDeps {
   listWatchers(): string;
   removeWatcher(id: number): string;
   help(): string;
+  /**
+   * FOMO TAILS (docs/fomo.md "Tailing a trader"), the service's. `owner`:
+   * this sender is the linked owner in her own DM (chatId === fromId ===
+   * ownerId), decided from trusted ids, never from what was said. Absent: a
+   * host without them, where nobody can tail.
+   */
+  fomoTails?: {
+    owner: boolean;
+    /** Resolve the trader read-only and park a "fomo-tail" (setPending); the card's text. */
+    propose(cmd: Extract<Command, { kind: "tail" }>): Promise<string>;
+    /** Store the parked tail. `consider`: what was pressed, re-checked against followReadiness now. */
+    start(p: Extract<PendingAction, { kind: "fomo-tail" }>, consider: boolean): Promise<string>;
+    /** Stop one tail, or every one (null). Only ever reduces what I do. */
+    stop(handle: string | null): Promise<string>;
+    /** /tails. `which`: she asked to stop one without saying which; the list asks, and nothing stops. */
+    list(which?: boolean): Promise<string>;
+  };
   now?: () => number;
 }
 
-const CONFIRM_TTL_SEC = 90;
+export { CONFIRM_TTL_SEC };
+/**
+ * A settings question waits longer than a transfer: nothing leaves the account
+ * and the owner may be answering from a phone later. Ten minutes, then it
+ * expires and has to be asked again.
+ */
+export const SETTING_CONFIRM_TTL_SEC = 600;
 
 /** Refuse a PC command when the master switch is off or its capability isn't
  * enabled. Returns the refusal string, or null when the command may proceed.
@@ -113,6 +219,14 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
   if (refusal) return refusal;
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
 
+  const readPerps = (view: "full" | "pnl" = "full") => deps.perps?.owner
+    ? readPerpsText(deps.perps.port, now(), view) : Promise.resolve(PERPS_OWNER_ONLY);
+  const exitPerps = async (action: "close" | "flatten", expectedAccount: `0x${string}`, market?: import("../../../packages/core/src/perps").PerpKey): Promise<string> => {
+    const p = deps.perps;
+    if (!p?.owner) return PERPS_OWNER_ONLY;
+    return requestPerpsExit(p.port, { action, ...(market ? { market } : {}), expectedAccount, requestId: p.requestId ?? "", askedAtSec: p.askedAtSec }, now());
+  };
+
   switch (cmd.kind) {
     case "link": {
       const r = deps.link(cmd.code); // call once — link mutates state
@@ -122,18 +236,46 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
     }
     case "help":
       return deps.help();
+    // Only a chat already on the allowlist gets here with a payload: the
+    // service hands an unlisted chat's payload to /link, with its counting and
+    // lockout. Someone already linked is shown what they can do, and the
+    // payload is not looked at, so it counts toward nothing.
+    case "start":
+      return deps.help();
     // Static signpost — no state, no gating: it only tells you where the
     // dashboard is. Safe to answer even unlinked/read-only.
     case "wallet":
-      return WALLET_TEXT;
+      // Was the static signpost. It now leads with the account ADDRESS, because
+      // the question people actually arrive with is "where is my money", and the
+      // answer to that is a string they can compare against what MetaMask showed
+      // them — not a paragraph about smart accounts.
+      return deps.reads.wallet ? deps.reads.wallet() : WALLET_TEXT;
     case "status":
       return deps.reads.status();
+    case "perps":
+      return await readPerps();
     case "positions":
-      return deps.reads.positions();
+      if (deps.walletPurpose === "perps") return await readPerps();
+      return deps.reads.positions() + (deps.perps?.owner ? `\n\n${await readPerps()}` : "");
+    case "depth":
+      return deps.reads.depth(cmd.symbol);
     case "pnl":
-      return deps.reads.pnl();
+      if (deps.walletPurpose === "perps") return await readPerps("pnl");
+      return deps.reads.pnl() + (deps.perps?.owner ? `\n\n${await readPerps("pnl")}` : "");
+    case "close-perp":
+    case "flatten-perps": {
+      if (!deps.perps?.owner) return PERPS_OWNER_ONLY;
+      let snapshot;
+      try { snapshot = await deps.perps.port.read(); } catch { return PERPS_UNREAD; }
+      if (snapshot.state !== "ready") return snapshot.state === "absent" ? PERPS_ABSENT : PERPS_UNREAD;
+      if (!/^0x[0-9a-f]{40}$/i.test(snapshot.account)) return PERPS_UNREAD;
+      if (!Number.isSafeInteger(snapshot.grantExpiresAt) || snapshot.grantExpiresAt! <= now()) return "The Perps permission is expired or unreadable. Renew it on the Perps desk; no practice exit was sent.";
+      if (cmd.kind === "close-perp") return await exitPerps("close", snapshot.account, cmd.market);
+      deps.setPending({ kind: "flatten-perps", expectedAccount: snapshot.account, expiresAt: now() + CONFIRM_TTL_SEC });
+      return `⚠️ <b>Close all practice perpetuals?</b>\nThis requests exits for every paper position and pauses new practice entries until you reset the practice book. No real-money order is signed.\n/confirm within ${CONFIRM_TTL_SEC}s, or /cancel.`;
+    }
     case "trades":
-      return deps.reads.trades();
+      return await deps.reads.trades();
     case "report":
       return await deps.reads.report();
     case "why":
@@ -177,7 +319,12 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
         return "🔒 transfers from chat are off. Turn on “allow transfers” for Telegram in the dashboard first.";
       }
       if (!deps.grantHasTransfer) {
-        return "🧱 your permission wall predates transfers — discard the grant and re-create your wallet at /grant to add the (capped) transfer permission.";
+        // The old text told the owner to DESTROY their grant and re-create the
+        // wallet to gain a permission the new wall would not contain either —
+        // advice that costs a session key and delivers nothing. Worded to
+        // match what checkPolicy says for the same refusal, so the two read
+        // alike wherever the owner meets them.
+        return "🧱 this wall carries no transfer permission — no withdrawal address was registered when it was signed, so the chain would refuse the send. Move funds with your owner key: `merrymen recover`.";
       }
       let usdg = cmd.usdg;
       let note = "";
@@ -208,6 +355,31 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
           deps.clearPending();
           return "🔒 transfers were turned off before you confirmed — nothing moved.";
         }
+      } else if (p.kind === "setting" || p.kind === "settings") {
+        if (!deps.controlEnabled) {
+          deps.clearPending();
+          return "🔒 control was turned off before you confirmed — nothing changed.";
+        }
+      } else if (p.kind === "fomo-tail") {
+        // Hers only, in her own DM, and still hers at the press: ownership
+        // can move in the ten minutes a card waits.
+        if (!deps.fomoTails?.owner) {
+          deps.clearPending();
+          return TAIL_OWNER_ONLY_TEXT;
+        }
+      } else if (p.kind === "flatten-perps") {
+        if (!deps.controlEnabled || !deps.perps?.owner) {
+          deps.clearPending();
+          return !deps.perps?.owner ? PERPS_OWNER_ONLY : "Control was turned off before you confirmed. No practice exit was sent.";
+        }
+      } else if (p.kind === "kill") {
+        // Kill is a control command, not a PC capability — re-vet the control
+        // switch rather than running it through pcRefusal, which knows nothing
+        // about it and would let it through.
+        if (!deps.controlEnabled) {
+          deps.clearPending();
+          return "🔒 control was turned off before you confirmed — the grant is untouched.";
+        }
       } else {
         const refusal = pcRefusal({ kind: p.kind } as Command, deps);
         if (refusal) {
@@ -217,6 +389,8 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
       }
       deps.clearPending();
       switch (p.kind) {
+        case "flatten-perps":
+          return await exitPerps("flatten", p.expectedAccount);
         case "transfer":
           return await deps.transfer(p.to, p.usdg);
         case "shell":
@@ -229,8 +403,26 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
           return await deps.pc.hotkey(p.combo);
         case "power":
           return await deps.pc.power(p.action);
+        case "setting":
+          return deps.applySetting ? deps.applySetting(p.key, p.value) : "settings can't be changed from chat here — nothing changed.";
+        case "settings":
+          return deps.applySettings ? deps.applySettings(p.changes) : "settings can't be changed from chat here — nothing changed.";
+        case "kill":
+          // What THIS agent did, in the words the hold process uses too
+          // (kill-confirm.ts).
+          return killDoneText(await deps.kill());
+        case "fomo-tail":
+          // A typed /confirm, or "Tell me only", is tell-only; only the
+          // consider button asks for more, and the service checks it again.
+          return await deps.fomoTails!.start(p, cmd.consider === true);
       }
     }
+    case "set":
+      return deps.proposeSetting
+        ? deps.proposeSetting(cmd.setting, cmd.value, cmd.changes)
+        : "settings can't be changed from chat on this deployment — use Settings on the dashboard.";
+    case "settings":
+      return deps.reads.settings ? deps.reads.settings() : "your settings live on the dashboard, under Settings.";
     case "cancel": {
       const had = deps.getPending() !== null;
       deps.clearPending();
@@ -255,7 +447,11 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
     case "soul":
       return deps.soulInfo();
     case "forget":
-      deps.forgetOwner();
+      try {
+        await deps.forgetOwner();
+      } catch {
+        return "I couldn't confirm the memory wipe. Please try /forget again.";
+      }
       return "🍂 done — I've let go of what I knew about you. We start fresh from here.";
     // ── PC control: direct (already capability-gated above) ──────────────────
     case "screenshot":
@@ -321,11 +517,20 @@ export async function executeCommand(cmd: Command, deps: CommandDeps): Promise<s
       return deps.listWatchers();
     case "unwatch":
       return deps.removeWatcher(cmd.id);
+    // ── Fomo tails: the linked owner in her own DM, and nobody else ─────────
+    case "tail":
+    case "untail":
+    case "tails": {
+      const t = deps.fomoTails;
+      if (!t) return "Tailing a Fomo trader isn't available here.";
+      if (!t.owner) return TAIL_OWNER_ONLY_TEXT;
+      if (cmd.kind === "tail") return await t.propose(cmd);
+      if (cmd.kind === "untail") return await t.stop(cmd.handle);
+      return await t.list(cmd.which === true);
+    }
     case "kill": {
-      const r = deps.kill();
-      return r.ok
-        ? "🛑 KILL SWITCH — grant destroyed, the band stands down on the next tick. Re-grant in the dashboard to ride again."
-        : `nothing to kill: ${r.reason ?? "no grant"}`;
+      deps.setPending({ kind: "kill", expiresAt: now() + CONFIRM_TTL_SEC });
+      return killPromptText(deps.hosted === true, CONFIRM_TTL_SEC);
     }
     case "chat":
       return cmd.reply;
